@@ -8,7 +8,7 @@ namespace bloodydocs_core
 pub const ABI: u32 = 0x4244_0002u32
 
 @export("bd_version")
-pub fn bd_version() -> u32 { (0u32 << 16) | (2u32 << 8) | 0u32 }
+pub fn bd_version() -> u32 { (0u32 << 16) | (3u32 << 8) | 0u32 }
 
 @export("bd_abi")
 pub fn bd_abi() -> u32 { ABI }
@@ -132,6 +132,31 @@ pub fn bd_page_numbers(h: u64, data: [u8], spec: [u8]) -> u32 {
 @export("bd_images_to_pdf")
 pub fn bd_images_to_pdf(h: u64, bundle: [u8], spec: [u8]) -> u32 {
     with_session(h, |mut s: bloodydocs_core.pdf.Session| -> u32 { bloodydocs_core.pdf.op_images_bundle(mut s, bundle, spec) })
+}
+
+@export("bd_repair_pdf")
+pub fn bd_repair_pdf(h: u64, data: [u8]) -> u32 {
+    with_session(h, |mut s: bloodydocs_core.pdf.Session| -> u32 { bloodydocs_core.pdf.op_repair_doc(mut s, data) })
+}
+
+@export("bd_crop_pdf")
+pub fn bd_crop_pdf(h: u64, data: [u8], top: f64, right: f64, bottom: f64, left: f64, spec: [u8]) -> u32 {
+    with_session(h, |mut s: bloodydocs_core.pdf.Session| -> u32 { bloodydocs_core.pdf.op_crop_doc(mut s, data, top, right, bottom, left, spec) })
+}
+
+@export("bd_nup_pdf")
+pub fn bd_nup_pdf(h: u64, data: [u8], cols: u32, rows: u32, page_preset: u32) -> u32 {
+    with_session(h, |mut s: bloodydocs_core.pdf.Session| -> u32 { bloodydocs_core.pdf.op_nup_doc(mut s, data, cols, rows, page_preset) })
+}
+
+@export("bd_compare_text")
+pub fn bd_compare_text(h: u64, text_a: [u8], text_b: [u8]) -> u32 {
+    with_session(h, |mut s: bloodydocs_core.pdf.Session| -> u32 { bloodydocs_core.pdf.op_compare_text(mut s, text_a, text_b) })
+}
+
+@export("bd_run_pipeline")
+pub fn bd_run_pipeline(h: u64, bundle: [u8], plan: [u8]) -> u32 {
+    with_session(h, |mut s: bloodydocs_core.pdf.Session| -> u32 { bloodydocs_core.pdf.op_pipeline(mut s, bundle, plan) })
 }
 
 // ---------- result buffer access ----------

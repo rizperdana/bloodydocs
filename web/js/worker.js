@@ -1,6 +1,7 @@
 /**
  * Dedicated Web Worker for Blood WASM + JS fallback PDF operations.
  * Keeps the main thread at 60fps while large documents are processed.
+ * Results travel back via Transferable ArrayBuffers.
  */
 import { initEngine, runOperation, engineState } from './blood-bridge.js';
 
@@ -34,7 +35,9 @@ self.addEventListener('message', async (event) => {
       return;
     }
     const result = await runOperation(op, payload);
-    const transfers = result.bytes ? [result.bytes.buffer] : [];
+    const transfers = [];
+    if (result.bytes?.buffer && result.bytes.byteLength) transfers.push(result.bytes.buffer);
+    if (result.zipBytes?.buffer && result.zipBytes !== result.bytes) transfers.push(result.zipBytes.buffer);
     self.postMessage({ id, ok: true, result, bench: engineState.benchmarks[0] }, transfers);
   } catch (err) {
     self.postMessage({ id, ok: false, error: err?.message || String(err) });

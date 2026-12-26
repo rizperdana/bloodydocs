@@ -1,0 +1,182 @@
+/// Deterministic line-by-line text diff (LCS based) for Compare PDF.
+namespace bloodydocs_core.pdf
+
+const DIFF_MAX_LINES: u64 = 400u64
+
+struct LineTable {
+    starts: Vec<u64>,
+    lens: Vec<u64>,
+}
+
+fn split_lines(text: [u8]) -> LineTable {
+    let starts: Vec<u64> = []
+    let lens: Vec<u64> = []
+    let n = text.len()
+    let line_start: u64 = 0
+    let i: u64 = 0
+    while i < n {
+        if text[i] == 10u8 {
+            let end = i
+            if end > line_start && text[end - 1u64] == 13u8 { end -= 1u64 }
+            starts.push(line_start)
+            lens.push(end - line_start)
+            line_start = i + 1u64
+        }
+        i += 1u64
+    }
+    if line_start < n {
+        let end = n
+        if end > line_start && text[end - 1u64] == 13u8 { end -= 1u64 }
+        starts.push(line_start)
+        lens.push(end - line_start)
+    }
+    if starts.len() == 0u64 {
+        starts.push(0u64)
+        lens.push(0u64)
+    }
+    if starts.len() > DIFF_MAX_LINES {
+        starts.clear()
+        lens.clear()
+        // Recompute the capped prefix.
+        let ls: u64 = 0
+        let k: u64 = 0
+        let count: u64 = 0
+        while k < n && count < DIFF_MAX_LINES {
+            if text[k] == 10u8 {
+                let e = k
+                if e > ls && text[e - 1u64] == 13u8 { e -= 1u64 }
+                starts.push(ls)
+                lens.push(e - ls)
+                ls = k + 1u64
+                count += 1u64
+            }
+            k += 1u64
+        }
+        if count < DIFF_MAX_LINES && ls < n {
+            let e = n
+            if e > ls && text[e - 1u64] == 13u8 { e -= 1u64 }
+            starts.push(ls)
+            lens.push(e - ls)
+        }
+    }
+    LineTable { starts, lens }
+}
+
+fn lines_equal(a: [u8], b: [u8], la: LineTable, lb: LineTable, i: u64, j: u64) -> bool {
+    let la_len = la.lens[i]
+    let lb_len = lb.lens[j]
+    if la_len != lb_len { return false }
+    if la_len == 0u64 { return true }
+    let a0 = la.starts[i]
+    let b0 = lb.starts[j]
+    let k: u64 = 0
+    while k < la_len {
+        if a[a0 + k] != b[b0 + k] { return false }
+        k += 1u64
+    }
+    true
+}
+
+fn push_line_json(mut out: std.bytes.Bytes, kind: str, text: [u8], start: u64, len: u64) {
+    out.push_str("{\"type\":\"")
+    out.push_str(kind)
+    out.push_str("\",\"text\":")
+    // Escape the line as a JSON string.
+    out.push_byte(34u8)
+    let k: u64 = 0
+    while k < len {
+        let c = text[start + k]
+        if c == 34u8 { out.push_str("\\\"") }
+        else if c == 92u8 { out.push_str("\\\\") }
+        else if c == 10u8 { out.push_str("\\n") }
+        else if c == 13u8 { out.push_str("\\r") }
+        else if c == 9u8 { out.push_str("\\t") }
+        else if c < 32u8 { out.push_str(" ") }
+        else { out.push_byte(c) }
+        k += 1u64
+    }
+    out.push_byte(34u8)
+    out.push_str("}")
+}
+
+/// Computes a line-level diff and renders it as JSON:
+/// {"hunks":[{"type":"same|add|del","text":"..."}],"added":N,"removed":N,"unchanged":N}
+pub fn diff_lines_json(a_bytes: [u8], b_bytes: [u8]) -> Vec<u8> {
+    let a = split_lines(a_bytes)
+    let b = split_lines(b_bytes)
+    let m = a.starts.len()
+    let n = b.starts.len()
+    // LCS length table (m+1) x (n+1) using u16.
+    let cols = n + 1u64
+    let dp = Vec.filled<u16>((m + 1u64) * cols, 0u16)
+    let i: i64 = m.to_i64() - 1i64
+    while i >= 0i64 {
+        let j: i64 = n.to_i64() - 1i64
+        while j >= 0i64 {
+            let iu = i.to_u64()
+            let ju = j.to_u64()
+            if lines_equal(a_bytes, b_bytes, a, b, iu, ju) {
+                dp[iu * cols + ju] = dp[(iu + 1u64) * cols + (ju + 1u64)] + 1u16
+            } else {
+                let down = dp[(iu + 1u64) * cols + ju]
+                let right = dp[iu * cols + (ju + 1u64)]
+                dp[iu * cols + ju] = if down >= right { down } else { right }
+            }
+            j -= 1i64
+        }
+        i -= 1i64
+    }
+    let out = std.bytes.Bytes.with_capacity(a_bytes.len() + b_bytes.len() + 256u64)
+    out.push_str("{\"hunks\":[")
+    let added: u64 = 0u64
+    let removed: u64 = 0u64
+    let unchanged: u64 = 0u64
+    let first = true
+    let ia: u64 = 0u64
+    let jb: u64 = 0u64
+    while ia < m && jb < n {
+        if lines_equal(a_bytes, b_bytes, a, b, ia, jb) {
+            if !first { out.push_byte(44u8) }
+            first = false
+            push_line_json(mut out, "same", a_bytes, a.starts[ia], a.lens[ia])
+            unchanged += 1u64
+            ia += 1u64
+            jb += 1u64
+        } else if dp[(ia + 1u64) * cols + jb] >= dp[ia * cols + (jb + 1u64)] {
+            if !first { out.push_byte(44u8) }
+            first = false
+            push_line_json(mut out, "del", a_bytes, a.starts[ia], a.lens[ia])
+            removed += 1u64
+            ia += 1u64
+        } else {
+            if !first { out.push_byte(44u8) }
+            first = false
+            push_line_json(mut out, "add", b_bytes, b.starts[jb], b.lens[jb])
+            added += 1u64
+            jb += 1u64
+        }
+    }
+    while ia < m {
+        if !first { out.push_byte(44u8) }
+        first = false
+        push_line_json(mut out, "del", a_bytes, a.starts[ia], a.lens[ia])
+        removed += 1u64
+        ia += 1u64
+    }
+    while jb < n {
+        if !first { out.push_byte(44u8) }
+        first = false
+        push_line_json(mut out, "add", b_bytes, b.starts[jb], b.lens[jb])
+        added += 1u64
+        jb += 1u64
+    }
+    out.push_str("],\"added\":${added},\"removed\":${removed},\"unchanged\":${unchanged},\"lines_a\":${m},\"lines_b\":${n}}")
+    out.into_vec()
+}
+
+/// bd_compare_text: line-level diff of two UTF-8 payloads, JSON in `s.out`.
+pub fn op_compare_text(mut s: Session, text_a: [u8], text_b: [u8]) -> u32 {
+    clear_result(mut s)
+    s.out = diff_lines_json(text_a, text_b)
+    0u32
+}

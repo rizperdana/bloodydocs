@@ -1,74 +1,30 @@
-# BloodyDocs
+# BloodyDocs v2
 
-Browser PDF workbench built on the [Blood](https://blood-lang.org) language. The engine is pure Blood compiled to WebAssembly; files never leave the tab.
+**22-tool, zero-upload, local-first PDF studio powered by the Blood programming language + WebAssembly.**
 
-Live: https://rizperdana.github.io/bloodydocs/
+Built as an ultra-fast, ad-free, privacy-first alternative to iLovePDF — featuring a Crimson Obsidian studio interface, **Custom Reusable Workflows**, **Interactive Live Page Canvas** (e-Sign, Crop, Annotate, Redact), **Side-by-Side PDF Compare**, **LLM-Ready PDF to Markdown**, **Fillable Forms**, and a freestanding WebAssembly engine written in [Blood](https://github.com/anomalyco/blood).
 
-## What it does
+## What's Included (22 Tools Across 5 Categories)
 
-A tool hub (iLovePDF-style) with 11 tools, each a hashtag route `#/tool/<id>`:
+- **Organize**: Merge PDF (with A–Z / Z–A / Size / Drag sort), Split PDF (Range, Fixed Chunks ZIP, Burst All Pages ZIP), Organize Pages (visual tiles), **N-Up & Resize** (2-up / 4-up / 6-up / uniform A4 or Letter).
+- **Optimize**: Compress PDF, **Repair PDF** (xref & tail recovery), Inspect & Metadata Editor.
+- **Convert**: Images to PDF, PDF to Images (with 1-click Download All ZIP), **PDF to Markdown** (heading-aware + Copy for LLM), **HTML / Markdown to PDF**, Extract Text.
+- **Edit & Sign**: **Sign PDF** (Draw / Type / Upload signature onto live page preview), **Edit & Annotate PDF** (text, highlights, stamps, boxes, arrows), **Crop PDF** (live margin overlay), Watermark (Text **or Logo Image**), Page Numbers (9-point grid), Rotate PDF, **PDF Forms** (auto-detect & fill or create fillable fields).
+- **Security & Dev**: **Redact PDF** (interactive box selection + Email/Phone/SSN regex burn-in), **Compare PDF** (side-by-side visual + text diff), Sanitize & Flatten.
+- **Custom Workflows**: Build & save multi-step PDF automation pipelines (e.g. *Merge -> Compress -> Page Numbers -> Watermark -> Sanitize*) and run them in one click.
 
-| Tool | What it does |
-|---|---|
-| Merge PDF | Combine PDFs and images into one document |
-| Split PDF | Every page (ZIP) or custom ranges |
-| Compress PDF | Re-deflate streams at level 9 |
-| Rotate PDF | Rotate all or single pages |
-| Crop PDF | Trim margins in points |
-| Resize PDF | Fit to A4 / Letter / custom, contain or stretch |
-| Watermark PDF | Diagonal text watermark, colour, opacity, angle |
-| Page numbers | `{n}` / `{t}` label, size, colour, 6 positions |
-| Image to PDF | JPG, PNG, WebP, GIF, BMP, QOI to A4/Letter/custom |
-| Extract text | Raw text layer to `.txt` |
-| Edit pages | Reorder, rotate, duplicate, remove pages |
+## Quick Start
 
-Limits follow the `pkg/pdf` bounds: 512 MB input, PDF 1.4–1.7, no encrypted files, raw text layer only.
+```bash
+# 1. Run the studio locally right now (zero build step)
+./scripts/dev.sh
+# -> http://localhost:4173
 
-## Layout
-
-```
-core/        Blood library (caps: []), compiled to wasm
-  util.blood      number/JSON/name helpers
-  geom.blood      page boxes and rotation
-  builder.blood   PDF 1.7 writer with per-page geometry plans
-  ops.blood       session, plan parser, bd_* exports
-  types.blood     DocEntry / ImgEntry
-cli/         native dev harness (same session API)
-web/         static site served by GitHub Pages
-dist/        built bloodydocs.wasm
+# 2. Compile & test the freestanding Blood WebAssembly core
+blood check blood-core/
+blood test blood-core/
+./scripts/build-wasm.sh
 ```
 
-## Build
-
-```sh
-export PATH="$HOME/.blood/bin:$PATH"
-blood check
-blood test
-blood build bloodydocs.root -o dist/bloodydocs.wasm --emit cdylib --target wasm32-unknown-unknown
-cp dist/bloodydocs.wasm web/bloodydocs.wasm
-```
-
-Dependencies: `pdf`, `zip`, `image` from Blood v0.0.23.
-
-## Plan format
-
-`bd_build` takes a line-oriented plan:
-
-```
-compress=2            # 0 copy, 1 deflate unfiltered, 2 recompress FlateDecode
-bg=FFFFFF
-wm=on,text,size,RRGGBB,alpha,angle   # watermark stamp
-num=on,text,size,RRGGBB,alpha,pos    # page numbers; text may use {n} and {t}
-file=out.pdf          # next page lines go into this output (1 file → PDF, >1 → ZIP)
-p=doc,page,rot,cx0,cy0,cx1,cy1,outW,outH,stretch,dropAnnots   # 1-based doc/page
-b=width,height,RRGGBB  # blank page
-i=img,w,h,stretch,pad  # image page
-```
-
-## Test
-
-```sh
-node test_wasm.mjs   # wasm ABI smoke test in Node
-node test_stamp.mjs  # watermark + page number stamps, checked with pdfinfo/gs/pdftotext
-node test_ui.mjs     # all 11 tools in the browser (puppeteer-core, local Chromium)
-```
+## Working With a Coding Agent
+Point Claude Code, OpenCode, Cursor, or Codex directly at `AGENTS.md` for the full phased refactor plan, ABI specs, and property-test gates.

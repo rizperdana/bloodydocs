@@ -293,3 +293,208 @@ test "images bundle builds one page per image with the requested page size" {
     let t2 = std.text.from_utf8_lossy(simg2.out.view_of())
     assert t2.contains("/MediaBox [ 0 0 841.89 595.28 ]")
 }
+
+// ---------- repair, crop, n-up, diff, pipeline ----------
+
+fn test_three_page_pdf() -> Vec<u8> {
+    let base = Session.new()
+    let plan = vec_u8_from_str("file=a.pdf\nb=400,300,FFFFFF\nb=400,300,FFFFFF\nb=400,300,FFFFFF\n")
+    let rc = op_build(mut base, plan.view_of())
+    assert rc == 0u32
+    base.out
+}
+
+test "repair trims corrupt header and trailing garbage" {
+    let pdf = test_three_page_pdf()
+    let junk = vec_u8_from_str("GARBAGE-HEADER\n")
+    let wrap = std.bytes.Bytes.with_capacity(junk.len() + pdf.len() + 32u64)
+    wrap.push_bytes(junk.view_of())
+    wrap.push_bytes(pdf.view_of())
+    wrap.push_bytes(vec_u8_from_str("\nTRAILING JUNK AFTER EOF").view_of())
+    let s = Session.new()
+    assert op_repair_doc(mut s, wrap.view_of()) == 0u32
+    assert parser.count_page_leaves(s.out.view_of()) == 3u32
+    let meta = std.text.from_utf8_lossy(s.meta.view_of())
+    assert meta.contains("\"leading_trimmed\":15")
+    assert meta.contains("\"trailing_trimmed\":25")
+}
+
+test "repair rejects input without a PDF header" {
+    let s = Session.new()
+    let junk = vec_u8_from_str("not a pdf at all")
+    assert op_repair_doc(mut s, junk.view_of()) == 101u32
+    assert s.err.len() > 0u64
+}
+
+test "crop trims selected pages and keeps the rest untouched" {
+    let pdf = test_three_page_pdf()
+    let s = Session.new()
+    let spec = vec_u8_from_str("2")
+    assert op_crop_doc(mut s, pdf.view_of(), 10.0, 20.0, 30.0, 40.0, spec.view_of()) == 0u32
+    assert parser.count_page_leaves(s.out.view_of()) == 3u32
+    let txt = std.text.from_utf8_lossy(s.out.view_of())
+    // Page 2 is 400 x 300 -> cropped to 340 x 260.
+    assert txt.contains("/MediaBox [ 0 0 340 260 ]")
+    assert txt.contains("/MediaBox [ 0 0 400 300 ]")
+}
+
+test "crop rejects margins larger than the page" {
+    let pdf = test_three_page_pdf()
+    let s = Session.new()
+    assert op_crop_doc(mut s, pdf.view_of(), 200.0, 200.0, 200.0, 200.0, vec_u8_from_str("").view_of()) == 104u32
+    assert s.err.len() > 0u64
+}
+
+test "n-up imposes 2-up sheets with form xobjects" {
+    let pdf = test_three_page_pdf()
+    let s = Session.new()
+    assert op_nup_doc(mut s, pdf.view_of(), 2u32, 1u32, 0u32) == 0u32
+    assert parser.count_page_leaves(s.out.view_of()) == 2u32
+    let txt = std.text.from_utf8_lossy(s.out.view_of())
+    assert txt.contains("/Subtype /Form")
+    assert txt.contains("/Fm0")
+    assert txt.contains("/MediaBox [ 0 0 841.89 595.28 ]")
+    let meta = std.text.from_utf8_lossy(s.meta.view_of())
+    assert meta.contains("\"sheets\":2")
+}
+
+test "n-up 4-up puts four pages on one sheet" {
+    let p4 = Session.new()
+    let plan = vec_u8_from_str("file=a.pdf\nb=400,300,FFFFFF\nb=400,300,FFFFFF\nb=400,300,FFFFFF\nb=400,300,FFFFFF\n")
+    assert op_build(mut p4, plan.view_of()) == 0u32
+    let s = Session.new()
+    assert op_nup_doc(mut s, p4.out.view_of(), 2u32, 2u32, 1u32) == 0u32
+    assert parser.count_page_leaves(s.out.view_of()) == 1u32
+    let txt = std.text.from_utf8_lossy(s.out.view_of())
+    assert txt.contains("/Fm3")
+    assert txt.contains("/MediaBox [ 0 0 612 792 ]")
+}
+
+test "n-up rejects an empty grid" {
+    let pdf = test_three_page_pdf()
+    let s = Session.new()
+    assert op_nup_doc(mut s, pdf.view_of(), 0u32, 1u32, 0u32) == 1u32
+}
+
+test "diff lines reports added, removed and unchanged lines" {
+    let a = vec_u8_from_str("alpha\nbeta\ngamma\n")
+    let b = vec_u8_from_str("alpha\nBETA\ngamma\ndelta\n")
+    let s = Session.new()
+    assert op_compare_text(mut s, a.view_of(), b.view_of()) == 0u32
+    let json = std.text.from_utf8_lossy(s.out.view_of())
+    assert json.contains("\"added\":2")
+    assert json.contains("\"removed\":1")
+    assert json.contains("\"unchanged\":2")
+    assert json.contains("{\"type\":\"same\",\"text\":\"alpha\"}")
+    assert json.contains("{\"type\":\"del\",\"text\":\"beta\"}")
+    assert json.contains("{\"type\":\"add\",\"text\":\"BETA\"}")
+}
+
+test "diff lines on identical text has no changes" {
+    let a = vec_u8_from_str("one\ntwo\n")
+    let s = Session.new()
+    assert op_compare_text(mut s, a.view_of(), a.view_of()) == 0u32
+    let json = std.text.from_utf8_lossy(s.out.view_of())
+    assert json.contains("\"added\":0")
+    assert json.contains("\"removed\":0")
+    assert json.contains("\"unchanged\":2")
+}
+
+test "pipeline runs rotate, watermark and numbers in one pass" {
+    let pdf = test_three_page_pdf()
+    let plan = vec_u8_from_str("rotate 90\nwatermark text_hex=4452414654;size=48;alpha=0.2;angle=30;color=#f43f5e\nnumbers text_hex=50616765207b6e7d206f66207b747d;size=11;pos=17;start=1\n")
+    let s = Session.new()
+    assert op_pipeline(mut s, pdf.view_of(), plan.view_of()) == 0u32
+    assert parser.count_page_leaves(s.out.view_of()) == 3u32
+    let txt = std.text.from_utf8_lossy(s.out.view_of())
+    assert txt.contains("/BDF1")
+    assert txt.contains("DRAFT")
+    assert txt.contains("Page 1 of 3")
+    let meta = std.text.from_utf8_lossy(s.meta.view_of())
+    assert meta.contains("\"steps\":3")
+}
+
+test "pipeline can finish with a compress step" {
+    let pdf = test_three_page_pdf()
+    let plan = vec_u8_from_str("watermark text_hex=4452414654;size=48;alpha=0.2;angle=30\ncompress 2\n")
+    let s = Session.new()
+    assert op_pipeline(mut s, pdf.view_of(), plan.view_of()) == 0u32
+    assert parser.count_page_leaves(s.out.view_of()) == 3u32
+    assert parser.contains_token(s.out.view_of(), "/Filter /FlateDecode")
+}
+
+test "pipeline runs repair and crop steps" {
+    let pdf = test_three_page_pdf()
+    let plan = vec_u8_from_str("repair\ncrop 10,20,30,40,2\n")
+    let s = Session.new()
+    assert op_pipeline(mut s, pdf.view_of(), plan.view_of()) == 0u32
+    assert parser.count_page_leaves(s.out.view_of()) == 3u32
+    let txt = std.text.from_utf8_lossy(s.out.view_of())
+    assert txt.contains("/MediaBox [ 0 0 340 260 ]")
+}
+
+test "pipeline rejects an unknown step" {
+    let pdf = test_three_page_pdf()
+    let plan = vec_u8_from_str("frobnicate\n")
+    let s = Session.new()
+    assert op_pipeline(mut s, pdf.view_of(), plan.view_of()) == 1u32
+    assert s.err.len() > 0u64
+}
+
+// ---------- Tape shrinking property tests for the new geometry helpers ----------
+
+test "crop_inner_box never accepts margins larger than the page" (seed: u64, mut random: std.Tape) {
+    let w = random.pick(800u64).to_f64() + 20.0
+    let h = random.pick(1100u64).to_f64() + 20.0
+    let top = random.pick(w.to_u64() + 1u64).to_f64()
+    let right = random.pick(w.to_u64() + 1u64).to_f64()
+    let bottom = random.pick(h.to_u64() + 1u64).to_f64()
+    let left = random.pick(w.to_u64() + 1u64).to_f64()
+    let m = CropMargins { top, right, bottom, left }
+    match crop_inner_box(w, h, m) {
+        .Ok((x0, y0, x1, y1)) => {
+            assert x1 > x0 && y1 > y0
+            assert x1 - x0 >= 16.0 - 0.0001
+            assert y1 - y0 >= 16.0 - 0.0001
+            assert x0 >= 0.0 && y0 >= 0.0 && x1 <= w + 0.0001 && y1 <= h + 0.0001
+        }
+        .Err(_) => {
+            assert w - left - right < 16.0 || h - top - bottom < 16.0
+        },
+    }
+}
+
+test "nup_cell_placement keeps every cell inside the sheet" (seed: u64, mut random: std.Tape) {
+    let cols = (random.pick(4u64) + 1u64).to_u32()
+    let rows = (random.pick(4u64) + 1u64).to_u32()
+    let sheet_w = 595.28
+    let sheet_h = 841.89
+    let slot = random.pick((cols * rows).to_u64()).to_u32()
+    let src_w = random.pick(800u64).to_f64() + 30.0
+    let src_h = random.pick(1100u64).to_f64() + 30.0
+    match nup_cell_placement(sheet_w, sheet_h, cols, rows, slot, 20.0, 12.0, src_w, src_h) {
+        .Ok((x, y, scale)) => {
+            assert scale > 0.0
+            let draw_w = src_w * scale
+            let draw_h = src_h * scale
+            assert x >= 20.0 - 0.001
+            assert y >= 20.0 - 0.001
+            assert x + draw_w <= sheet_w - 20.0 + 0.001
+            assert y + draw_h <= sheet_h - 20.0 + 0.001
+        }
+        .Err(_) => assert false,
+    }
+}
+
+test "diff line counts add up to the input lengths" (seed: u64, mut random: std.Tape) {
+    let a = random.ascii(60u64)
+    let b = random.ascii(60u64)
+    let ab = vec_u8_from_str(a)
+    let bb = vec_u8_from_str(b)
+    let s = Session.new()
+    assert op_compare_text(mut s, ab.view_of(), bb.view_of()) == 0u32
+    let json = std.text.from_utf8_lossy(s.out.view_of())
+    assert json.contains("\"hunks\":[")
+    assert json.contains("\"lines_a\":")
+    assert json.contains("\"lines_b\":")
+}

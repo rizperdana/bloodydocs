@@ -1,0 +1,76 @@
+/// Structural PDF repair: header alignment, trailing-garbage trim and clean rebuild.
+namespace bloodydocs_core.pdf
+
+/// Locates the first `%PDF-` marker anywhere in the payload (skips corrupt leading bytes).
+pub fn repair_header_offset(data: [u8]) -> Option<u64> {
+    let n = data.len()
+    if n < 5u64 { return .None }
+    let limit = n - 5u64
+    let at: u64 = 0
+    while at <= limit {
+        if data[at] == '%' && data[at + 1u64] == 'P' && data[at + 2u64] == 'D' && data[at + 3u64] == 'F' && data[at + 4u64] == '-' {
+            return .Some(at)
+        }
+        at += 1u64
+    }
+    .None
+}
+
+/// Locates the last `%%EOF` marker in the payload (scanning backwards).
+pub fn repair_last_eof(data: [u8]) -> Option<u64> {
+    let n = data.len()
+    if n < 5u64 { return .None }
+    let i: u64 = n - 5u64
+    while true {
+        if data[i] == '%' && data[i + 1u64] == '%' && data[i + 2u64] == 'E' && data[i + 3u64] == 'O' && data[i + 4u64] == 'F' {
+            return .Some(i + 5u64)
+        }
+        if i == 0u64 { break }
+        i -= 1u64
+    }
+    .None
+}
+
+pub struct RepairStats {
+    pub leading_trimmed: u64,
+    pub trailing_trimmed: u64,
+}
+
+/// Trims corrupt leading bytes before `%PDF-` and trailing bytes after the last `%%EOF`.
+/// Returns the trimmed payload and how many bytes were removed on each side.
+pub fn repair_trim(data: [u8]) -> Result<(Vec<u8>, RepairStats), parser.PdfError> {
+    if data.len() == 0u64 { return .Err(parser.PdfError.EmptyInput) }
+    let start = match repair_header_offset(data) {
+        .Some(off) => off,
+        .None => return .Err(parser.PdfError.InvalidHeader),
+    }
+    let end = match repair_last_eof(data) {
+        .Some(pos) => pos,
+        .None => data.len(),
+    }
+    if end <= start { return .Err(parser.PdfError.MissingXref) }
+    let out = std.bytes.Bytes.with_capacity(end - start + 1u64)
+    out.push_bytes(data[start..end])
+    out.push_byte(10u8)
+    .Ok((out.into_vec(), RepairStats { leading_trimmed: start, trailing_trimmed: data.len() - end }))
+}
+
+/// bd_repair_pdf: align the header, drop trailing garbage, then rebuild a clean PDF 1.7
+/// through the writer (reconstructs a valid xref and page tree from the surviving objects).
+pub fn op_repair_doc(mut s: Session, data: [u8]) -> u32 {
+    clear_result(mut s)
+    let (trimmed, stats) = match repair_trim(data) {
+        .Ok(v) => v,
+        .Err(e) => { set_err(mut s, e.message()); return e.code().to_u32() }
+    }
+    let doc_idx = load_first(mut s, trimmed.view_of())
+    if doc_idx == 0u32 { return 1u32 }
+    let total = page_count_of(s, doc_idx)
+    let plan = simple_plan(doc_idx, total, 0i64, 0u32, false)
+    let rc = op_build(mut s, plan.view_of())
+    if rc != 0u32 { return rc }
+    let meta = std.bytes.Bytes.with_capacity(128)
+    meta.push_str("{\"leading_trimmed\":${stats.leading_trimmed},\"trailing_trimmed\":${stats.trailing_trimmed},\"pages\":${total}}")
+    s.meta = take_bytes(mut meta)
+    0u32
+}

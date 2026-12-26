@@ -1,4 +1,4 @@
-name: Build Blood WASM & Deploy BloodyDocs to GitHub Pages
+name: Build Blood WASM & Deploy BloodyDocs v2 to GitHub Pages
 
 on:
   push:
@@ -20,7 +20,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install Clang & wasm-ld
+      - name: Install Clang, LLD & Binaryen
         run: |
           sudo apt-get update
           sudo apt-get install -y clang lld binaryen
@@ -32,13 +32,13 @@ jobs:
           sh install.sh
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
 
-      - name: Build & Test Blood WASM (fallback gracefully if pre-alpha build fails)
+      - name: Build & Test Blood WASM (falls back cleanly if pre-alpha compiler changes)
         continue-on-error: true
         run: |
           chmod +x scripts/build-wasm.sh
           ./scripts/build-wasm.sh
 
-      - name: Setup Pages
+      - name: Setup GitHub Pages
         uses: actions/configure-pages@v5
 
       - name: Upload web artifact

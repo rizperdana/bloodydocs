@@ -1,0 +1,318 @@
+/// N-Up sheet imposition (1-up resize, 2-up, 4-up, 6-up) & uniform A4/Letter pages.
+/// Source pages are embedded as Form XObjects on a fresh sheet page.
+namespace bloodydocs_core.pdf
+
+/// Computes the draw position and uniform scale of a (src_w, src_h) page in the
+/// sheet cell for `slot` (0-based, left-to-right, top-to-bottom).
+pub fn nup_cell_placement(
+    sheet_w: f64,
+    sheet_h: f64,
+    cols: u32,
+    rows: u32,
+    slot: u32,
+    margin: f64,
+    gutter: f64,
+    src_w: f64,
+    src_h: f64,
+) -> Result<(f64, f64, f64), parser.PdfError> {
+    if cols == 0u32 || rows == 0u32 || src_w <= 0.0 || src_h <= 0.0 {
+        return .Err(parser.PdfError.InvalidPageRange("zero grid or source dimensions"))
+    }
+    let c = cols.to_f64()
+    let r = rows.to_f64()
+    let cell_w = (sheet_w - margin * 2.0 - gutter * (c - 1.0)) / c
+    let cell_h = (sheet_h - margin * 2.0 - gutter * (r - 1.0)) / r
+    if cell_w <= 8.0 || cell_h <= 8.0 {
+        return .Err(parser.PdfError.InvalidPageRange("margins exceed sheet size"))
+    }
+    let sx = cell_w / src_w
+    let sy = cell_h / src_h
+    let scale = if sx < sy { sx } else { sy }
+    let draw_w = src_w * scale
+    let draw_h = src_h * scale
+    let col = (slot % cols).to_f64()
+    let row = (slot / cols).to_f64()
+    let cell_x = margin + col * (cell_w + gutter)
+    let cell_y = margin + (r - 1.0 - row) * (cell_h + gutter)
+    .Ok((
+        cell_x + (cell_w - draw_w) / 2.0,
+        cell_y + (cell_h - draw_h) / 2.0,
+        scale,
+    ))
+}
+
+/// Decodes a page's Contents stream(s) into one content buffer.
+fn nup_decode_contents(data: [u8], mut doc: pdf.Doc, pid: pdf.ObjId) -> Result<Vec<u8>, Failure> {
+    let out = std.bytes.Bytes.with_capacity(512)
+    let os = doc.objstm_pool.view_of()
+    let cv_opt = pdf.dict_get(data, doc.arena, os, pid, "Contents")
+    let .Some(cv) = cv_opt else { return .Ok(out.into_vec()) }
+    let cres = try {
+        pdf.resolve_obj(data, mut doc, cv)?
+    } catch { e => return .Err(fail_pdf(e)) }
+    let kind = match pdf.arena_get(doc.arena, cres) {
+        .Array { .. } => 1u32,
+        .Stream { .. } => 2u32,
+        _ => 0u32,
+    }
+    if kind == 2u32 {
+        let dec = match nup_decode_stream(data, mut doc, cres) {
+            .Ok(v) => v,
+            .Err(f) => return .Err(f),
+        }
+        out.push_bytes(dec.view_of())
+        return .Ok(out.into_vec())
+    }
+    if kind == 1u32 {
+        let items = copy_array_items(doc, cres)
+        for i in 0..items.len() {
+            let it = items[i]
+            let rid = try {
+                pdf.resolve_obj(data, mut doc, it)?
+            } catch { e => return .Err(fail_pdf(e)) }
+            if pdf.arena_get(doc.arena, rid) is .Stream { .. } {
+                let dec = match nup_decode_stream(data, mut doc, rid) {
+                    .Ok(v) => v,
+                    .Err(f) => return .Err(f),
+                }
+                out.push_bytes(dec.view_of())
+                out.push_byte(10u8)
+            }
+        }
+    }
+    .Ok(out.into_vec())
+}
+
+fn nup_decode_stream(data: [u8], mut doc: pdf.Doc, id: pdf.ObjId) -> Result<Vec<u8>, Failure> {
+    match pdf.arena_get(doc.arena, id) {
+        .Stream { dict, data_start, data_len, .. } => {
+            if data_start > data.len() || data_len > data.len() - data_start {
+                return .Ok([])
+            }
+            let raw = data[data_start..data_start + data_len]
+            let os = doc.objstm_pool.view_of()
+            try {
+                let dec = pdf.decode_stream_with_dict(data, doc.arena, os, dict, raw, 33_554_432u64)?
+                .Ok(dec)
+            } catch { e => {
+                let _ = e
+                // Undecodable content: keep the raw bytes so unfiltered streams still render.
+                .Ok(vec_u8(raw))
+            } }
+        },
+        _ => .Ok([]),
+    }
+}
+
+/// Emits a Form XObject wrapping source page `page_idx` of document slot `slot`.
+/// Returns (form object id, display width, display height).
+fn nup_emit_form(
+    mut b: Builder,
+    docs: [DocEntry],
+    mut pdocs: Vec<PDoc>,
+    mut map: Map<u64, u32>,
+    mut queue: Vec<Work>,
+    slot: u32,
+    page_idx: u64,
+) -> Result<(u32, f64, f64), Failure> {
+    let s64 = slot.to_u64()
+    let p = pdocs[s64].pages[page_idx]
+    let data = docs[pdocs[s64].doc_idx].data.view_of()
+    let pnum = p.obj_num
+    let pid = try {
+        pdf.get_obj(data, mut pdocs[s64].doc, pnum)?
+    } catch { e => return .Err(fail_pdf(e)) }
+    let box = try {
+        page_media(data, mut pdocs[s64].doc, p, pid)?
+    } catch { f => return .Err(f) }
+    let orig_rot = try {
+        page_rotate(data, mut pdocs[s64].doc, p, pid)?
+    } catch { f => return .Err(f) }
+    let rot = norm_rot(orig_rot)
+    let sideways = rot == 90i64 || rot == 270i64
+    let bw = box.w()
+    let bh = box.h()
+    let dw = if sideways { bh } else { bw }
+    let dh = if sideways { bw } else { bh }
+
+    let content = match nup_decode_contents(data, mut pdocs[s64].doc, pid) {
+        .Ok(v) => v,
+        .Err(f) => return .Err(f),
+    }
+
+    // Wrap the content with a translation to the box origin and the source rotation.
+    let stream_text = std.bytes.Bytes.with_capacity(content.len() + 80u64)
+    stream_text.push_str("q 1 0 0 1 ${fmt_pt(0.0f64 - box.x0)} ${fmt_pt(0.0f64 - box.y0)} cm\n")
+    if rot == 90i64 {
+        stream_text.push_str("0 1 -1 0 ${fmt_pt(bw)} 0 cm\n")
+    } else if rot == 180i64 {
+        stream_text.push_str("-1 0 0 -1 ${fmt_pt(bw)} ${fmt_pt(bh)} cm\n")
+    } else if rot == 270i64 {
+        stream_text.push_str("0 -1 1 0 0 ${fmt_pt(bh)} cm\n")
+    }
+    stream_text.push_bytes(content.view_of())
+    stream_text.push_str("\nQ\n")
+
+    // Resolve the page's resources (own or inherited).
+    let os = pdocs[s64].doc.objstm_pool.view_of()
+    let res_own = pdf.dict_get(data, pdocs[s64].doc.arena, os, pid, "Resources")
+    let res_raw: Option<pdf.ObjId> = match res_own {
+        .Some(v) => .Some(v),
+        .None => match p.inh_resources {
+            .Some(v) => .Some(v),
+            .None => .None,
+        },
+    }
+    let res_opt: Option<pdf.ObjId> = if res_raw is .Some(v) {
+        try {
+            let rv = pdf.resolve_obj(data, mut pdocs[s64].doc, v)?
+            .Some(rv)
+        } catch { e => return .Err(fail_pdf(e)) }
+    } else {
+        .None
+    }
+
+    let fid = alloc_id(mut b)
+    write_head(mut b, fid)
+    b.out.push_str("<< /Type /XObject /Subtype /Form /FormType 1 /BBox [ 0 0 ${fmt_pt(dw)} ${fmt_pt(dh)} ] /Resources ")
+    if res_opt is .Some(rv) {
+        let failed: Option<Failure> = try {
+            emit_value(mut b, docs, pdocs.view_of(), slot, rv, mut map, mut queue, 1u64)?
+            .None
+        } catch { f => .Some(f) }
+        if failed is .Some(f) { return .Err(f) }
+    } else {
+        b.out.push_str("<< >>")
+    }
+    b.out.push_str(" /Length ${stream_text.len()} >>\nstream\n")
+    b.out.push_bytes(stream_text.view_of())
+    b.out.push_str("\nendstream\nendobj\n")
+    .Ok((fid, dw, dh))
+}
+
+fn nup_build_sheets(
+    mut b: Builder,
+    docs: [DocEntry],
+    mut pdocs: Vec<PDoc>,
+    mut map: Map<u64, u32>,
+    mut queue: Vec<Work>,
+    cols: u32,
+    rows: u32,
+    per_sheet: u32,
+    sheet_w: f64,
+    sheet_h: f64,
+    margin: f64,
+    gutter: f64,
+) -> Result<u32, Failure> {
+    let total = pdocs[0u64].pages.len()
+    let page_index: u64 = 0
+    while page_index < total {
+        let sheet_id = alloc_id(mut b)
+        let content = std.bytes.Bytes.with_capacity(256)
+        let form_ids: Vec<u32> = []
+        let dws: Vec<f64> = []
+        let dhs: Vec<f64> = []
+        let slot: u32 = 0u32
+        while slot < per_sheet && page_index + slot.to_u64() < total {
+            let pidx = page_index + slot.to_u64()
+            let (fid, dw, dh) = match nup_emit_form(mut b, docs, mut pdocs, mut map, mut queue, 0u32, pidx) {
+                .Ok(v) => v,
+                .Err(f) => return .Err(f),
+            }
+            let (x, y, scale) = match nup_cell_placement(sheet_w, sheet_h, cols, rows, slot, margin, gutter, dw, dh) {
+                .Ok(v) => v,
+                .Err(e) => return .Err(Failure.Bad { msg: e.message() }),
+            }
+            content.push_str("q ${fmt_pt(scale)} 0 0 ${fmt_pt(scale)} ${fmt_pt(x)} ${fmt_pt(y)} cm /Fm${slot} Do Q\n")
+            content.push_str("0.75 0.77 0.82 RG 0.75 w ${fmt_pt(x)} ${fmt_pt(y)} ${fmt_pt(dw * scale)} ${fmt_pt(dh * scale)} re S\n")
+            form_ids.push(fid)
+            dws.push(dw)
+            dhs.push(dh)
+            slot += 1u32
+        }
+        let cid = add_text_stream(mut b, content.to_str() ?? "")
+        write_head(mut b, sheet_id)
+        b.out.push_str("<< /Type /Page /Parent 2 0 R /MediaBox [ 0 0 ${fmt_pt(sheet_w)} ${fmt_pt(sheet_h)} ] /Resources << /XObject << ")
+        for k in 0..form_ids.len() {
+            b.out.push_str("/Fm${k} ${form_ids[k]} 0 R ")
+        }
+        b.out.push_str(">> >> /Contents ${cid} 0 R >>\nendobj\n")
+        b.kids.push(sheet_id)
+        page_index += per_sheet.to_u64()
+    }
+    .Ok(0u32)
+}
+
+/// bd_nup_pdf: impose `cols` x `rows` source pages per sheet.
+/// page_preset: 0 = A4, 1 = Letter. Landscape is chosen when cols > rows.
+pub fn op_nup_doc(mut s: Session, data: [u8], cols: u32, rows: u32, page_preset: u32) -> u32 {
+    clear_result(mut s)
+    if data.len() < 5u64 {
+        set_err(mut s, "not a PDF file")
+        return 1u32
+    }
+    if cols == 0u32 || rows == 0u32 || cols > 16u32 || rows > 16u32 {
+        set_err(mut s, "n-up grid must be between 1x1 and 16x16")
+        return 1u32
+    }
+    let doc_idx = load_first(mut s, data)
+    if doc_idx == 0u32 { return 1u32 }
+    let total = page_count_of(s, doc_idx)
+    let di = (doc_idx - 1u32).to_u64()
+    let dbytes = s.docs[di].data
+    let doc = try {
+        pdf.parse_doc(dbytes.view_of())?
+    } catch { e => { set_err(mut s, "n-up failed: ${pdf.format_pdf_error(e)}"); return 1u32 } }
+    let pages = try {
+        pdf.collect_pages(dbytes.view_of(), mut doc)?
+    } catch { e => { set_err(mut s, "n-up failed: ${pdf.format_pdf_error(e)}"); return 1u32 } }
+
+    let base_w: f64 = 595.28
+    let base_h: f64 = 841.89
+    if page_preset == 1u32 {
+        base_w = 612.0
+        base_h = 792.0
+    }
+    let landscape = cols > rows
+    let sheet_w = if landscape { base_h } else { base_w }
+    let sheet_h = if landscape { base_w } else { base_h }
+    let margin = 20.0
+    let gutter = 12.0
+    let per_sheet = cols * rows
+
+    let pdocs: Vec<PDoc> = []
+    pdocs.push(PDoc { doc_idx: di, doc, pages: pages.clone() })
+    let map: Map<u64, u32> = Map.new<u64, u32>()
+    let queue: Vec<Work> = Vec.with_capacity<Work>(64u64)
+    // Reserve page objects so they are not copied into the output.
+    for j in 0..pages.len() {
+        map.insert(key_of(1u32, pages[j].obj_num), 0xFFFF_FFFFu32)
+    }
+    let b = Builder.new()
+    b.compress = 0u32
+    let rc = try {
+        nup_build_sheets(mut b, s.docs.view_of(), mut pdocs, mut map, mut queue, cols, rows, per_sheet, sheet_w, sheet_h, margin, gutter)?
+        0u32
+    } catch { f => { set_err(mut s, failure_msg(f)); 1u32 } }
+    if rc != 0u32 { return rc }
+    try {
+        drain_queue(mut b, s.docs.view_of(), mut pdocs, mut map, mut queue)?
+    } catch { f => { set_err(mut s, failure_msg(f)); return 1u32 } }
+    let out = finish(mut b)
+    let vdoc = try {
+        pdf.parse_doc(out.view_of())?
+    } catch { e => { set_err(mut s, "n-up verify failed: ${pdf.format_pdf_error(e)}"); return 1u32 } }
+    let vpages = try {
+        pdf.collect_pages(out.view_of(), mut vdoc)?
+    } catch { e => { set_err(mut s, "n-up verify failed: ${pdf.format_pdf_error(e)}"); return 1u32 } }
+    let want_sheets = (total + per_sheet.to_u64() - 1u64) / per_sheet.to_u64()
+    if vpages.len() != want_sheets {
+        set_err(mut s, "n-up verification failed: expected ${want_sheets} sheets, got ${vpages.len()}")
+        return 1u32
+    }
+    s.out = out
+    let meta = std.bytes.Bytes.with_capacity(128)
+    meta.push_str("{\"sheets\":${vpages.len()},\"pages\":${total},\"cols\":${cols},\"rows\":${rows}}")
+    s.meta = take_bytes(mut meta)
+    0u32
+}

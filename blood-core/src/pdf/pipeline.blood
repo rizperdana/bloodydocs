@@ -1,0 +1,205 @@
+/// Custom workflow pipeline: executes an ordered chain of ops inside one session.
+/// The plan is a line-oriented list of steps, one per line:
+///   merge | repair | rotate <deg> [spec] | crop <t,r,b,l> [spec] | nup <cols>x<rows> [preset]
+///   compress <level> | sanitize | watermark <spec-kv-with-;> | numbers <spec-kv-with-;>
+/// Blank lines and lines starting with `#` are ignored.
+namespace bloodydocs_core.pdf
+
+fn pipeline_step_trim(s: [u8]) -> str {
+    std.text.from_utf8_lossy(trim_ascii(s))
+}
+
+/// Splits a pipeline step line into its op name and argument string.
+fn pipeline_split_line(line: [u8]) -> (str, str) {
+    let t = trim_ascii(line)
+    let sp = std.bytes.find_byte(t, 0u64, t.len(), ' ')
+    if sp >= t.len() {
+        return (std.text.from_utf8_lossy(t), "")
+    }
+    let op = std.text.from_utf8_lossy(trim_ascii(t[0..sp]))
+    let arg = pipeline_step_trim(t[sp + 1u64..t.len()])
+    (op, arg)
+}
+
+/// Runs one pipeline op against the current document bytes. Drops the session's
+/// loaded documents after every step so each op starts from a clean slate.
+fn pipeline_run_step(mut s: Session, cur: [u8], op: str, arg: str) -> u32 {
+    if op == "merge" {
+        let bundle = cur
+        return op_merge_bundle(mut s, bundle)
+    }
+    if op == "repair" {
+        let base = Session.new()
+        let rc = op_repair_doc(mut base, cur)
+        if rc != 0u32 {
+            set_err(mut s, copy_str_to_vec_err(base.err.view_of()))
+            return rc
+        }
+        return pipeline_copy_out(mut s, move base.out)
+    }
+    if op == "rotate" {
+        let parts = std.bytes.of_str(arg)
+        let ranges = split_ranges(parts.view_of(), ',')
+        let deg: i32 = if ranges.len() >= 1 {
+            parse_int_clamped(parts.view_of()[ranges[0].0..ranges[0].1], -360i64, 360i64, 90i64).to_i32()
+        } else { 90i32 }
+        let spec: Vec<u8> = if ranges.len() >= 2 {
+            let sb = std.bytes.Bytes.with_capacity(32)
+            sb.push_bytes(trim_ascii(parts.view_of()[ranges[1].0..ranges[1].1]))
+            sb.into_vec()
+        } else { vec_u8_from_str("") }
+        let base = Session.new()
+        let rc = op_rotate_doc(mut base, cur, deg, spec.view_of())
+        if rc != 0u32 {
+            set_err(mut s, copy_str_to_vec_err(base.err.view_of()))
+            return rc
+        }
+        return pipeline_copy_out(mut s, move base.out)
+    }
+    if op == "crop" {
+        let parts = std.bytes.of_str(arg)
+        let ranges = split_ranges(parts.view_of(), ',')
+        let top: f64 = if ranges.len() >= 1 { field_f64(parts.view_of()[ranges[0].0..ranges[0].1], 0.0) } else { 0.0 }
+        let right: f64 = if ranges.len() >= 2 { field_f64(parts.view_of()[ranges[1].0..ranges[1].1], 0.0) } else { 0.0 }
+        let bottom: f64 = if ranges.len() >= 3 { field_f64(parts.view_of()[ranges[2].0..ranges[2].1], 0.0) } else { 0.0 }
+        let left: f64 = if ranges.len() >= 4 { field_f64(parts.view_of()[ranges[3].0..ranges[3].1], 0.0) } else { 0.0 }
+        let base = Session.new()
+        let rc = op_crop_doc(mut base, cur, top, right, bottom, left, vec_u8_from_str("").view_of())
+        if rc != 0u32 {
+            set_err(mut s, copy_str_to_vec_err(base.err.view_of()))
+            return rc
+        }
+        return pipeline_copy_out(mut s, move base.out)
+    }
+    if op == "nup" {
+        let parts = std.bytes.of_str(arg)
+        let ranges = split_ranges(parts.view_of(), ',')
+        let cols: u32 = 2u32
+        let rows: u32 = 1u32
+        if ranges.len() >= 1 {
+            let t = parts.view_of()[ranges[0].0..ranges[0].1]
+            let x = std.bytes.find_byte(t, 0u64, t.len(), 'x')
+            if x < t.len() {
+                cols = parse_int_clamped(t[0..x], 1i64, 16i64, 2i64).to_u32()
+                rows = parse_int_clamped(t[x + 1u64..t.len()], 1i64, 16i64, 1i64).to_u32()
+            }
+        }
+        let preset: u32 = if ranges.len() >= 2 {
+            let t = trim_ascii(parts.view_of()[ranges[1].0..ranges[1].1])
+            if bytes_is(t, "letter") { 1u32 } else { 0u32 }
+        } else { 0u32 }
+        let base = Session.new()
+        let rc = op_nup_doc(mut base, cur, cols, rows, preset)
+        if rc != 0u32 {
+            set_err(mut s, copy_str_to_vec_err(base.err.view_of()))
+            return rc
+        }
+        return pipeline_copy_out(mut s, move base.out)
+    }
+    if op == "compress" {
+        let parts = std.bytes.of_str(arg)
+        let level = parse_int_clamped(parts.view_of(), 1i64, 3i64, 2i64).to_i32()
+        let base = Session.new()
+        let rc = op_compress_doc(mut base, cur, level)
+        if rc != 0u32 {
+            set_err(mut s, copy_str_to_vec_err(base.err.view_of()))
+            return rc
+        }
+        return pipeline_copy_out(mut s, move base.out)
+    }
+    if op == "sanitize" {
+        let base = Session.new()
+        let rc = op_strip_doc(mut base, cur)
+        if rc != 0u32 {
+            set_err(mut s, copy_str_to_vec_err(base.err.view_of()))
+            return rc
+        }
+        return pipeline_copy_out(mut s, move base.out)
+    }
+    if op == "watermark" {
+        let spec = kv_join_to_bytes(arg)
+        let base = Session.new()
+        let rc = op_watermark_doc(mut base, cur, spec.view_of())
+        if rc != 0u32 {
+            set_err(mut s, copy_str_to_vec_err(base.err.view_of()))
+            return rc
+        }
+        return pipeline_copy_out(mut s, move base.out)
+    }
+    if op == "numbers" {
+        let spec = kv_join_to_bytes(arg)
+        let base = Session.new()
+        let rc = op_pagenumbers_doc(mut base, cur, spec.view_of())
+        if rc != 0u32 {
+            set_err(mut s, copy_str_to_vec_err(base.err.view_of()))
+            return rc
+        }
+        return pipeline_copy_out(mut s, move base.out)
+    }
+    set_err(mut s, "unknown pipeline step: ${op}")
+    1u32
+}
+
+fn copy_str_to_vec_err(src: [u8]) -> str {
+    std.text.from_utf8_lossy(src).clone()
+}
+
+fn pipeline_copy_out(mut s: Session, move out: Vec<u8>) -> u32 {
+    s.out = out
+    s.meta.clear()
+    s.err.clear()
+    0u32
+}
+
+/// Turns "k1=v1;k2=v2" into "k1=v1\nk2=v2\n" for the kv-based stamp ops.
+fn kv_join_to_bytes(arg: str) -> Vec<u8> {
+    let b = std.bytes.Bytes.with_capacity(arg.len() + 4u64)
+    let parts = arg.split(";")
+    for p in parts {
+        let t = p.trim()
+        if t.len() == 0 { continue }
+        b.push_str(t)
+        b.push_byte(10u8)
+    }
+    b.into_vec()
+}
+
+/// bd_run_pipeline: executes all steps against the document bytes in `bundle`
+/// (for a single-PDF workflow this is just the PDF). Result PDF in `s.out`.
+pub fn op_pipeline(mut s: Session, bundle: [u8], plan: [u8]) -> u32 {
+    clear_result(mut s)
+    if bundle.len() < 5u64 {
+        set_err(mut s, "pipeline: empty input")
+        return 1u32
+    }
+    let cur: Vec<u8> = vec_u8(bundle)
+    let ranges = split_ranges(plan, '\n')
+    let steps_run: u64 = 0u64
+    for i in 0..ranges.len() {
+        let line = trim_ascii(plan[ranges[i].0..ranges[i].1])
+        if line.len() == 0 || line[0] == '#' { continue }
+        let (op, arg) = pipeline_split_line(line)
+        let base = Session.new()
+        let rc = pipeline_run_step(mut base, cur.view_of(), op, arg)
+        if rc != 0u32 {
+            let m = if base.err.len() > 0u64 {
+                std.text.from_utf8_lossy(base.err.view_of()).clone()
+            } else {
+                "pipeline step failed: ${op}"
+            }
+            set_err(mut s, m)
+            return rc
+        }
+        cur = base.out
+        steps_run += 1u64
+    }
+    if steps_run == 0u64 {
+        set_err(mut s, "pipeline: no steps")
+        return 1u32
+    }
+    s.out = cur
+    let meta = std.bytes.Bytes.with_capacity(64)
+    meta.push_str("{\"steps\":${steps_run}}")
+    s.meta = take_bytes(mut meta)
+    0u32
+}

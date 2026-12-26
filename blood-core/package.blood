@@ -1,7 +1,7 @@
 Package {
     name: "bloodydocs_core"
     src: "."
-    version: "0.2.0"
+    version: "0.3.0"
     caps: []
     deps: [Dep { name: "pdf", source: .Blood }, Dep { name: "zip", source: .Blood }, Dep { name: "image", source: .Blood }]
     ffi: Ffi { symbols: ["bd_*"] }

@@ -1,0 +1,83 @@
+/// CropBox / MediaBox margin geometry and crop operations.
+/// PDF page coordinates have their origin at the bottom-left of the MediaBox.
+namespace bloodydocs_core.pdf
+
+@derive(Copy)
+pub struct CropMargins {
+    pub top: f64,
+    pub right: f64,
+    pub bottom: f64,
+    pub left: f64,
+}
+
+/// Safe inner rectangle for a page of size (w, h) with the given inset margins.
+/// Requires non-negative margins and at least 16 pt remaining in both directions.
+pub fn crop_inner_box(w: f64, h: f64, m: CropMargins) -> Result<(f64, f64, f64, f64), parser.PdfError> {
+    if m.top < 0.0 || m.right < 0.0 || m.bottom < 0.0 || m.left < 0.0 {
+        return .Err(parser.PdfError.InvalidPageRange("crop margins must be non-negative"))
+    }
+    let nw = w - m.left - m.right
+    let nh = h - m.top - m.bottom
+    if nw < 16.0 || nh < 16.0 {
+        return .Err(parser.PdfError.InvalidPageRange("crop margins exceed page dimensions"))
+    }
+    // (llx, lly, urx, ury) of the kept region relative to the page origin.
+    .Ok((m.left, m.bottom, m.left + nw, m.bottom + nh))
+}
+
+/// bd_crop_pdf: crop every page in `spec` (blank = all) to the inner box defined by
+/// top/right/bottom/left margins. The kept region becomes the page's new MediaBox.
+pub fn op_crop_doc(mut s: Session, data: [u8], top: f64, right: f64, bottom: f64, left: f64, spec: [u8]) -> u32 {
+    clear_result(mut s)
+    if data.len() < 5u64 {
+        set_err(mut s, "not a PDF file")
+        return 1u32
+    }
+    let doc_idx = load_first(mut s, data)
+    if doc_idx == 0u32 { return 1u32 }
+    let total = page_count_of(s, doc_idx).to_u32()
+    let di = (doc_idx - 1u32).to_u64()
+    let dbytes = s.docs[di].data
+    let doc = try {
+        pdf.parse_doc(dbytes.view_of())?
+    } catch { e => { set_err(mut s, "crop failed: ${pdf.format_pdf_error(e)}"); return 1u32 } }
+    let pages = try {
+        pdf.collect_pages(dbytes.view_of(), mut doc)?
+    } catch { e => { set_err(mut s, "crop failed: ${pdf.format_pdf_error(e)}"); return 1u32 } }
+    let selected = match parse_page_ranges(spec, total) {
+        .Ok(v) => v,
+        .Err(e) => { set_err(mut s, e.message()); return e.code().to_u32() }
+    }
+    let m = CropMargins { top, right, bottom, left }
+    let plan = std.bytes.Bytes.with_capacity(192)
+    plan.push_str("file=bloodydocs.pdf\n")
+    let p: u32 = 1u32
+    while p <= total {
+        let is_sel = false
+        for n in selected { if n == p { is_sel = true } }
+        if !is_sel {
+            plan.push_str("p=${doc_idx},${p},0\n")
+        } else {
+            let pidx = (p - 1u32).to_u64()
+            if pidx >= pages.len() {
+                set_err(mut s, "page index out of range")
+                return 1u32
+            }
+            let pinfo = pages[pidx]
+            let pid = try {
+                pdf.get_obj(dbytes.view_of(), mut doc, pinfo.obj_num)?
+            } catch { e => { set_err(mut s, "crop failed: ${pdf.format_pdf_error(e)}"); return 1u32 } }
+            let box = try {
+                page_media(dbytes.view_of(), mut doc, pinfo, pid)?
+            } catch { e => { set_err(mut s, "crop failed: ${failure_msg(e)}"); return 1u32 } }
+            let (llx, lly, urx, ury) = match crop_inner_box(box.w(), box.h(), m) {
+                .Ok(v) => v,
+                .Err(e) => { set_err(mut s, e.message()); return e.code().to_u32() }
+            }
+            // p=doc,page,rot,cx0,cy0,cx1,cy1
+            plan.push_str("p=${doc_idx},${p},0,${fmt_pt(llx)},${fmt_pt(lly)},${fmt_pt(urx)},${fmt_pt(ury)}\n")
+        }
+        p += 1u32
+    }
+    op_build(mut s, plan.view_of())
+}

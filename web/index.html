@@ -3,8 +3,8 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>BloodyDocs — Local-First PDF Studio Powered by Blood & WebAssembly</title>
-  <meta name="description" content="Zero-upload, ultra-fast browser PDF toolkit powered by the Blood programming language compiled to WebAssembly. Merge, split, compress, rotate, watermark, and inspect PDFs locally." />
+  <title>BloodyDocs v2 — 22-Tool Local PDF Studio Powered by Blood & WebAssembly</title>
+  <meta name="description" content="Zero-upload, 22-tool local PDF studio powered by the Blood programming language + WebAssembly. Merge, split, compress, e-sign, crop, redact, compare, convert to Markdown, and automate custom workflows." />
   <link rel="icon" href="./favicon.svg" type="image/svg+xml" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -16,7 +16,6 @@
   <div class="ambient-bg" aria-hidden="true"></div>
 
   <div class="app-shell">
-    <!-- Sticky Glass Navbar -->
     <header class="navbar">
       <div class="navbar-inner">
         <a href="#/" class="brand" id="brand-home">
@@ -26,17 +25,22 @@
             </svg>
           </span>
           <span>BloodyDocs</span>
-          <span class="brand-badge">Blood WASM</span>
+          <span class="brand-badge">v2 · Blood WASM</span>
         </a>
+
+        <nav class="nav-center" aria-label="Primary navigation">
+          <button type="button" class="nav-tab is-active" id="nav-tools">All Tools <span class="kbd">22</span></button>
+          <button type="button" class="nav-tab" id="nav-workflows">Workflows</button>
+        </nav>
 
         <div class="nav-actions">
           <button type="button" class="cmd-trigger" id="open-cmd-palette" title="Quick jump to any tool (Ctrl/Cmd + K)">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
-            <span class="cmd-label">Search tools...</span>
+            <span class="cmd-label">Jump to tool...</span>
             <span class="kbd">⌘K</span>
           </button>
 
-          <button type="button" class="engine-pill" id="engine-status-pill" title="Inspect Blood WebAssembly engine status & benchmarks">
+          <button type="button" class="engine-pill" id="engine-status-pill" title="Inspect Blood WebAssembly engine & benchmarks">
             <span class="status-dot"></span>
             <span id="engine-status-text">Initializing...</span>
           </button>
@@ -56,26 +60,24 @@
       </div>
     </header>
 
-    <!-- Main Dynamic View -->
     <main class="main-content" id="app-root">
-      <!-- Home View -->
+      <!-- Home Bento View -->
       <section id="home-view">
         <div class="hero">
           <div class="hero-eyebrow">
-            <span>Zero uploads</span>
+            <span>22 Local PDF Tools</span>
             <span>·</span>
             <span>Powered by <strong>Blood</strong> + WebAssembly</span>
             <span>·</span>
-            <span class="mono">0 B sent to cloud</span>
+            <span class="mono">0 B uploaded</span>
           </div>
-          <h1>Every PDF tool you need, <span class="accent-text">at native speed.</span></h1>
+          <h1>Everything iLovePDF does, <span class="accent-text">100% local &amp; instant.</span></h1>
           <p class="hero-sub">
-            Drop your PDFs or images right below, or pick any tool from the studio. Everything runs 100% locally in your browser with instant tool chaining.
+            Drop PDFs, images, or Markdown below. Merge, e-Sign, Crop, Redact, Compare, convert to LLM-ready Markdown, or automate multi-step Workflows — without ever sending a byte to a server.
           </p>
 
-          <!-- Universal Smart Dropzone -->
           <div class="smart-dropzone" id="hero-dropzone">
-            <input type="file" id="hero-file-input" class="sr-only" multiple accept=".pdf,application/pdf,image/png,image/jpeg,image/webp" />
+            <input type="file" id="hero-file-input" class="sr-only" multiple accept=".pdf,application/pdf,image/png,image/jpeg,image/webp,.md,.html" />
             <div class="dropzone-body">
               <div class="dropzone-icon">
                 <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -84,48 +86,51 @@
                   <line x1="12" y1="3" x2="12" y2="15"/>
                 </svg>
               </div>
-              <div class="dropzone-title">Drop PDFs or images anywhere to start</div>
-              <div class="dropzone-hint">Auto-detects your files and recommends the fastest workflow</div>
+              <div class="dropzone-title">Drop PDFs, images, or HTML/Markdown anywhere</div>
+              <div class="dropzone-hint">Auto-detects your files and recommends matching tools or Workflows</div>
               <div class="dropzone-actions">
-                <button type="button" class="btn btn-primary" id="hero-browse-btn">
-                  Choose Files
-                </button>
-                <button type="button" class="btn btn-secondary" id="load-sample-btn">
-                  Try with Sample PDFs
-                </button>
+                <button type="button" class="btn btn-primary" id="hero-browse-btn">Choose Files</button>
+                <button type="button" class="btn btn-secondary" id="load-sample-btn">Try with Sample PDFs</button>
+                <button type="button" class="btn btn-secondary" id="hero-open-workflows">Custom Workflows →</button>
               </div>
             </div>
             <div class="smart-suggestions" id="smart-suggestions" hidden></div>
           </div>
         </div>
 
-        <!-- Category Filters -->
+        <!-- Pinned Favorites Bar -->
+        <div class="pinned-strip" id="pinned-strip" hidden></div>
+
+        <!-- Category Filter & Quick Search -->
         <div class="catalog-toolbar">
           <div class="filter-pills" id="category-filters" role="tablist">
-            <button type="button" class="filter-pill is-active" data-cat="all">All Tools (12)</button>
+            <button type="button" class="filter-pill is-active" data-cat="all">All (22)</button>
             <button type="button" class="filter-pill" data-cat="organize">Organize</button>
             <button type="button" class="filter-pill" data-cat="optimize">Optimize</button>
             <button type="button" class="filter-pill" data-cat="convert">Convert</button>
-            <button type="button" class="filter-pill" data-cat="edit">Edit &amp; Secure</button>
+            <button type="button" class="filter-pill" data-cat="edit">Edit &amp; Sign</button>
+            <button type="button" class="filter-pill" data-cat="security">Security &amp; Dev</button>
           </div>
-          <div class="privacy-badge">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
-            <span>Files never leave this browser tab</span>
-          </div>
+          <label class="search-inline">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+            <input type="text" id="grid-search-input" placeholder="Filter 22 tools..." autocomplete="off" />
+          </label>
         </div>
 
-        <!-- 12-Tool Bento Grid -->
         <div class="tools-grid" id="tools-grid"></div>
       </section>
 
-      <!-- Focused Studio Workspace View -->
+      <!-- Focused Tool Studio View -->
       <section id="studio-view" class="studio" hidden></section>
+
+      <!-- Custom Reusable Workflows View -->
+      <section id="workflows-view" class="studio" hidden></section>
     </main>
 
     <footer class="footer">
       <div class="footer-inner">
-        <span>BloodyDocs · Local-first PDF Studio built for the <strong>Blood</strong> programming language</span>
-        <span class="mono">Press ⌘K to switch tools · Zero tracking</span>
+        <span>BloodyDocs v2 · 22-Tool Local PDF Studio built for the <strong>Blood</strong> programming language</span>
+        <span class="mono">⌘K Command Palette · Zero cloud uploads · Open Source</span>
       </div>
     </footer>
   </div>
@@ -135,14 +140,14 @@
     <div class="modal">
       <div class="cmd-input-wrap">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
-        <input type="text" class="cmd-input" id="cmd-search" placeholder="Jump to a PDF tool or action (e.g. merge, compress, watermark)..." autocomplete="off" />
+        <input type="text" class="cmd-input" id="cmd-search" placeholder="Jump to any of 22 tools, Workflows, or actions..." autocomplete="off" />
         <span class="kbd">ESC</span>
       </div>
       <div class="cmd-results" id="cmd-results"></div>
     </div>
   </div>
 
-  <!-- Engine Diagnostics Modal -->
+  <!-- Diagnostics Modal -->
   <div class="modal-backdrop" id="diag-modal" role="dialog" aria-modal="true" aria-label="Engine diagnostics">
     <div class="modal">
       <div class="cmd-input-wrap">

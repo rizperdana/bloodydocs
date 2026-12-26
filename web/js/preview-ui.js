@@ -244,6 +244,7 @@ export function renderOrganizerGrid(state) {
             <div class="page-tile-controls">
               <button type="button" class="mini-icon-btn" data-page-act="left:${pos}" title="Move earlier">←</button>
               <button type="button" class="mini-icon-btn" data-page-act="rot:${pos}" title="Rotate 90°">↻</button>
+              <button type="button" class="mini-icon-btn" data-page-act="dup:${pos}" title="Duplicate page">❐</button>
               <button type="button" class="mini-icon-btn ${p.excluded ? '' : 'danger'}" data-page-act="toggle:${pos}" title="${p.excluded ? 'Restore' : 'Remove'}">${p.excluded ? '+' : '✕'}</button>
               <button type="button" class="mini-icon-btn" data-page-act="right:${pos}" title="Move later">→</button>
             </div>
