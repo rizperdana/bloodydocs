@@ -17,7 +17,7 @@ async function getPdfLib() {
   return pdfLibPromise;
 }
 
-async function getPdfJs() {
+export async function getPdfJs() {
   if (!pdfJsPromise) {
     pdfJsPromise = import('https://cdn.jsdelivr.net/npm/pdfjs-dist@4.8.69/build/pdf.min.mjs').then((mod) => {
       mod.GlobalWorkerOptions.workerSrc = 'https://cdn.jsdelivr.net/npm/pdfjs-dist@4.8.69/build/pdf.worker.min.mjs';

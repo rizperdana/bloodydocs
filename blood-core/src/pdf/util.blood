@@ -235,3 +235,25 @@ pub fn split_ranges(s: [u8], sep: u8) -> Vec<(u64, u64)> {
     out.push((start, s.len()))
     out
 }
+
+/// Decodes hex text (no separators) into bytes; returns an empty vec on bad input.
+pub fn hex_decode(t: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    if t.len() % 2u64 != 0u64 { return out }
+    let i: u64 = 0
+    while i + 1u64 < t.len() {
+        let hi = hex_val(t[i])
+        let lo = hex_val(t[i + 1u64])
+        if hi < 0i64 || lo < 0i64 { return [] }
+        out.push_byte((hi * 16i64 + lo).to_u8())
+        i += 2u64
+    }
+    out
+}
+
+fn hex_val(b: u8) -> i64 {
+    if b >= '0' && b <= '9' { return (b - '0').to_i64() }
+    if b >= 'a' && b <= 'f' { return (b - 'a').to_i64() + 10i64 }
+    if b >= 'A' && b <= 'F' { return (b - 'A').to_i64() + 10i64 }
+    -1i64
+}

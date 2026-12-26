@@ -312,6 +312,11 @@ pub fn parse_plan(plan: [u8]) -> ParsedPlan fails { Failure } {
             if parts.len() > 3 { stamp.wm_color = parse_hex_color(val[parts[3].0..parts[3].1], 0xB3261Eu32) }
             if parts.len() > 4 { stamp.wm_alpha = field_f64(val[parts[4].0..parts[4].1], 0.15) }
             if parts.len() > 5 { stamp.wm_angle = field_f64(val[parts[5].0..parts[5].1], 45.0) }
+            if parts.len() > 6 { stamp.wm_tiled = field_bool(val[parts[6].0..parts[6].1], key, false) }
+        } else if bytes_is(key, "wmhex") {
+            stamp.wm_text = std.text.from_utf8_lossy(hex_decode(val))
+        } else if bytes_is(key, "numhex") {
+            stamp.num_text = std.text.from_utf8_lossy(hex_decode(val))
         } else if bytes_is(key, "num") {
             // num=on,text,size,RRGGBB,alpha,pos
             let parts = split_ranges(val, ',')
@@ -324,7 +329,8 @@ pub fn parse_plan(plan: [u8]) -> ParsedPlan fails { Failure } {
             if parts.len() > 2 { stamp.num_size = field_f64(val[parts[2].0..parts[2].1], 11.0) }
             if parts.len() > 3 { stamp.num_color = parse_hex_color(val[parts[3].0..parts[3].1], 0x333333u32) }
             if parts.len() > 4 { stamp.num_alpha = field_f64(val[parts[4].0..parts[4].1], 1.0) }
-            if parts.len() > 5 { stamp.num_pos = parse_int_clamped(val[parts[5].0..parts[5].1], 0i64, 5i64, 0i64) }
+            if parts.len() > 5 { stamp.num_pos = parse_int_clamped(val[parts[5].0..parts[5].1], 0i64, 18i64, 0i64) }
+            if parts.len() > 6 { stamp.num_start = parse_int_clamped(val[parts[6].0..parts[6].1], 0i64, 1_000_000i64, 0i64) }
         } else if bytes_is(key, "file") {
             let nm = std.text.from_utf8_lossy(val)
             if nm.len() == 0 { fail Failure.Bad { msg: "empty file name in plan" } }
@@ -593,3 +599,184 @@ pub fn op_strip_doc(mut s: Session, data: [u8]) -> u32 {
     op_build(mut s, plan.view_of())
 }
 
+
+// ---------- stamp + image ops (kit ABI) ----------
+
+/// Parsed key=value spec lines used by the watermark / page-number / images ops.
+struct KvList {
+    keys: Vec<str>,
+    vals: Vec<str>,
+}
+
+fn parse_kv(spec: [u8]) -> KvList {
+    let keys: Vec<str> = []
+    let vals: Vec<str> = []
+    let ranges = split_ranges(spec, '\n')
+    for i in 0..ranges.len() {
+        let line = trim_ascii(spec[ranges[i].0..ranges[i].1])
+        if line.len() == 0 || line[0] == '#' { continue }
+        let eq = std.bytes.find_byte(line, 0u64, line.len(), '=')
+        if eq >= line.len() { continue }
+        let k = std.text.from_utf8_lossy(trim_ascii(line[0..eq]))
+        let v = std.text.from_utf8_lossy(trim_ascii(line[eq + 1u64..line.len()]))
+        keys.push(k)
+        vals.push(v)
+    }
+    KvList { keys, vals }
+}
+
+fn kv_get(kv: KvList, key: str) -> Option<str> {
+    for i in 0..kv.keys.len() {
+        if kv.keys[i] == key { return .Some(kv.vals[i].clone()) }
+    }
+    .None
+}
+
+fn kv_str(kv: KvList, key: str, fallback: str) -> str {
+    match kv_get(kv, key) {
+        .Some(v) => if v.len() == 0 { fallback } else { v },
+        .None => fallback,
+    }
+}
+
+fn kv_u64(kv: KvList, key: str, fallback: u64) -> u64 {
+    match kv_get(kv, key) {
+        .Some(v) => {
+            let b = vec_u8_from_str(v)
+            parse_u64(b.view_of(), fallback)
+        }
+        .None => fallback,
+    }
+}
+
+fn kv_f64(kv: KvList, key: str, fallback: f64) -> f64 {
+    match kv_get(kv, key) {
+        .Some(v) => {
+            let b = vec_u8_from_str(v)
+            field_f64(b.view_of(), fallback)
+        }
+        .None => fallback,
+    }
+}
+
+fn kv_hex(kv: KvList, key: str) -> str {
+    match kv_get(kv, key) {
+        .Some(v) => {
+            let b = vec_u8_from_str(v)
+            std.text.from_utf8_lossy(hex_decode(b.view_of()))
+        }
+        .None => "",
+    }
+}
+
+/// bd_watermark_pdf: stamp translucent text (or tiled pattern) across every page.
+/// spec: size=44, color=#f43f5e, alpha=0.22, angle=45, tiled=0|1, text_hex=<utf8 hex>
+pub fn op_watermark_doc(mut s: Session, data: [u8], spec: [u8]) -> u32 {
+    clear_result(mut s)
+    let doc_idx = load_first(mut s, data)
+    if doc_idx == 0u32 { return 1u32 }
+    let total = page_count_of(s, doc_idx)
+    let kv = parse_kv(spec)
+    let text = kv_hex(kv, "text_hex")
+    if text.len() == 0 && kv_get(kv, "text").is_none() { set_err(mut s, "watermark text is empty"); return 104u32 }
+    let size = kv_f64(kv, "size", 44.0)
+    let alpha = kv_f64(kv, "alpha", 0.22)
+    let angle = kv_f64(kv, "angle", 45.0)
+    let c = kv_str(kv, "color", "#f43f5e")
+    let cb = vec_u8_from_str(c)
+    let color = parse_hex_color(cb.view_of(), 0xF43F5Eu32)
+    let rb = std.bytes.Bytes.with_capacity(8)
+    rb.push_hex(color.to_u64(), 6u64, .Upper)
+    let color_hex = rb.to_str() ?? "F43F5E"
+    let tiled = kv_u64(kv, "tiled", 0u64) != 0u64
+    let plan = std.bytes.Bytes.with_capacity(160)
+    plan.push_str("file=bloodydocs.pdf\n")
+    plan.push_str("wm=on,,${fmt_pt(size)},${color_hex},${fmt_pt(alpha)},${fmt_pt(angle)},${if tiled { "on" } else { "off" }}\n")
+    plan.push_str("wmhex=")
+    plan.push_str(bytes_hex(text))
+    plan.push_str("\n")
+    let p: u64 = 1u64
+    while p <= total {
+        plan.push_str("p=${doc_idx},${p},0\n")
+        p += 1u64
+    }
+    op_build(mut s, plan.view_of())
+}
+
+fn bytes_hex(str_text: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(str_text.len() * 2u64 + 1u64)
+    for i in 0..str_text.len() {
+        out.push_hex(str_text.byte(i).to_u64(), 2u64, .Lower)
+    }
+    out.to_str() ?? ""
+}
+
+/// bd_page_numbers: stamp automatic page numbers ("Page {n} of {t}") at a 9-point grid cell.
+/// spec: text_hex=<template with {n}/{t}>, size=11, pos=10..18, start=1, color=#333333
+pub fn op_pagenumbers_doc(mut s: Session, data: [u8], spec: [u8]) -> u32 {
+    clear_result(mut s)
+    let doc_idx = load_first(mut s, data)
+    if doc_idx == 0u32 { return 1u32 }
+    let total = page_count_of(s, doc_idx)
+    let kv = parse_kv(spec)
+    let template = kv_hex(kv, "text_hex")
+    let tpl = if template.len() == 0 { "Page {n} of {t}".clone() } else { template }
+    let size = kv_f64(kv, "size", 11.0)
+    let pos = kv_u64(kv, "pos", 16u64)
+    let start = kv_u64(kv, "start", 1u64)
+    let start_off = if start > 1u64 { start - 1u64 } else { 0u64 }
+    let plan = std.bytes.Bytes.with_capacity(160)
+    plan.push_str("file=bloodydocs.pdf\n")
+    plan.push_str("num=on,,${fmt_pt(size)},,1,${pos},${start_off}\n")
+    plan.push_str("numhex=")
+    plan.push_str(bytes_hex(tpl))
+    plan.push_str("\n")
+    let p: u64 = 1u64
+    while p <= total {
+        plan.push_str("p=${doc_idx},${p},0\n")
+        p += 1u64
+    }
+    op_build(mut s, plan.view_of())
+}
+
+/// bd_images_to_pdf: pack a bundle of images into one PDF, one page per image.
+/// spec: page=a4|letter|fit, orient=auto|portrait|landscape, margin=24
+pub fn op_images_bundle(mut s: Session, bundle: [u8], spec: [u8]) -> u32 {
+    clear_result(mut s)
+    let loaded = load_bundle_images(mut s, bundle, "img")
+    if loaded == 0u32 {
+        if s.err.len() == 0u64 { set_err(mut s, "images-to-pdf failed: no readable images") }
+        return 1u32
+    }
+    let kv = parse_kv(spec)
+    let preset = kv_str(kv, "page", "fit")
+    let orient = kv_str(kv, "orient", "auto")
+    let margin = kv_f64(kv, "margin", 24.0)
+    let plan = std.bytes.Bytes.with_capacity(128)
+    plan.push_str("file=images-bloodydocs.pdf\n")
+    let n_imgs = s.imgs.len()
+    let i: u64 = 0
+    while i < n_imgs {
+        let im = s.imgs[i]
+        let iw = im.w.to_f64()
+        let ih = im.h.to_f64()
+        let pw0 = iw + margin * 2.0
+        let ph0 = ih + margin * 2.0
+        let pw = pw0
+        let ph = ph0
+        if preset == "a4" {
+            pw = 595.28
+            ph = 841.89
+        } else if preset == "letter" {
+            pw = 612.0
+            ph = 792.0
+        }
+        let swap_l = orient == "landscape" && ph > pw
+        let swap_p = orient == "portrait" && pw > ph
+        let ow = if swap_l || swap_p { ph } else { pw }
+        let oh = if swap_l || swap_p { pw } else { ph }
+        plan.push_str("i=${i + 1u64},${fmt_pt(ow)},${fmt_pt(oh)},0,${fmt_pt(margin)}\n")
+        i += 1u64
+    }
+    op_build(mut s, plan.view_of())
+}

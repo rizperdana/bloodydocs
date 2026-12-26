@@ -39,19 +39,24 @@ pub struct StampSpec {
     pub wm_color: u32,
     pub wm_alpha: f64,
     pub wm_angle: f64,
+    pub wm_tiled: bool,
     pub num_on: bool,
     pub num_text: str,
     pub num_size: f64,
     pub num_color: u32,
     pub num_alpha: f64,
-    /// 0 bottom-center, 1 bottom-right, 2 bottom-left, 3 top-center, 4 top-right, 5 top-left.
+    /// Legacy 0..5: 0 bottom-center, 1 bottom-right, 2 bottom-left, 3 top-center, 4 top-right, 5 top-left.
+    /// 9-grid 10..18: row*3+col (row 0 top, 1 middle, 2 bottom; col 0 left, 1 center, 2 right).
     pub num_pos: i64,
+    /// Offset added to the page number (startAt - 1).
+    pub num_start: i64,
 }
 
 pub fn StampSpec.none() -> StampSpec {
     StampSpec {
         wm_on: false, wm_text: "", wm_size: 0.0, wm_color: 0xB3261Eu32, wm_alpha: 0.15f64, wm_angle: 45.0f64,
-        num_on: false, num_text: "", num_size: 11.0, num_color: 0x333333u32, num_alpha: 1.0f64, num_pos: 0i64,
+        wm_tiled: false,
+        num_on: false, num_text: "", num_size: 11.0, num_color: 0x333333u32, num_alpha: 1.0f64, num_pos: 0i64, num_start: 0i64,
     }
 }
 
@@ -736,35 +741,63 @@ fn build_stamp_content(plan: Plan, pw: f64, ph: f64, stamp: StampSpec, page_no: 
     if stamp.wm_on && stamp.wm_text.len() > 0 {
         let (r, g, bl) = rgb_parts(stamp.wm_color)
         let size = if stamp.wm_size > 0.0 { stamp.wm_size } else { std.f64.max(12.0, std.f64.min(pw, ph) * 0.12) }
-        let tw = approx_text_width(stamp.wm_text, size)
         let rad = stamp.wm_angle * 3.141592653589793f64 / 180.0f64
         let cs = std.f64.cos(rad)
         let sn = std.f64.sin(rad)
-        let cx = pw / 2.0f64
-        let cy = ph / 2.0f64
-        let tx = cx - cs * tw / 2.0f64 + sn * size * 0.35f64
-        let ty = cy - sn * tw / 2.0f64 - cs * size * 0.35f64
         let esc = pdf_str_escaped(stamp.wm_text)
         b.push_str("q /BDGS1 gs\n")
-        b.push_str("BT /BDF1 ${fmt_pt(size)} Tf ${fmt_pt(r)} ${fmt_pt(g)} ${fmt_pt(bl)} rg\n")
-        b.push_str("${fmt_pt(cs)} ${fmt_pt(sn)} ${fmt_pt(0.0f64 - sn)} ${fmt_pt(cs)} ${fmt_pt(tx)} ${fmt_pt(ty)} Tm\n")
-        b.push_str("($esc) Tj ET Q\n")
+        if stamp.wm_tiled {
+            let tw = approx_text_width(stamp.wm_text, size)
+            let tsize = std.f64.max(10.0, size * 0.65)
+            let tw_t = approx_text_width(stamp.wm_text, tsize)
+            let step_x = std.f64.max(180.0, tw + 70.0)
+            let step_y = 160.0
+            b.push_str("BT /BDF1 ${fmt_pt(tsize)} Tf ${fmt_pt(r)} ${fmt_pt(g)} ${fmt_pt(bl)} rg\n")
+            let y = 40.0
+            while y < ph + 80.0 {
+                let x = -60.0
+                while x < pw + 80.0 {
+                    b.push_str("${fmt_pt(cs)} ${fmt_pt(sn)} ${fmt_pt(0.0f64 - sn)} ${fmt_pt(cs)} ${fmt_pt(x)} ${fmt_pt(y)} Tm (${esc}) Tj\n")
+                    x += step_x
+                }
+                y += step_y
+            }
+            b.push_str("ET Q\n")
+            let _ = tw_t
+        } else {
+            let tw = approx_text_width(stamp.wm_text, size)
+            let cx = pw / 2.0f64
+            let cy = ph / 2.0f64
+            let tx = cx - cs * tw / 2.0f64 + sn * size * 0.35f64
+            let ty = cy - sn * tw / 2.0f64 - cs * size * 0.35f64
+            b.push_str("BT /BDF1 ${fmt_pt(size)} Tf ${fmt_pt(r)} ${fmt_pt(g)} ${fmt_pt(bl)} rg\n")
+            b.push_str("${fmt_pt(cs)} ${fmt_pt(sn)} ${fmt_pt(0.0f64 - sn)} ${fmt_pt(cs)} ${fmt_pt(tx)} ${fmt_pt(ty)} Tm\n")
+            b.push_str("($esc) Tj ET Q\n")
+        }
     }
     if stamp.num_on && stamp.num_text.len() > 0 {
         let (r, g, bl) = rgb_parts(stamp.num_color)
         let size = std.f64.max(4.0, stamp.num_size)
+        let num = page_no + if stamp.num_start > 0 { stamp.num_start.to_u64() } else { 0u64 }
+        let total_n = total + if stamp.num_start > 0 { stamp.num_start.to_u64() } else { 0u64 }
         let text = if stamp.num_text.contains("{n}") || stamp.num_text.contains("{t}") {
-            replace_placeholder(replace_placeholder(stamp.num_text, page_no, "{n}"), total, "{t}")
+            replace_placeholder(replace_placeholder(stamp.num_text, num, "{n}"), total_n, "{t}")
         } else {
             stamp.num_text.clone()
         }
         let esc = pdf_str_escaped(text)
         let tw = approx_text_width(text, size)
         let margin = 24.0f64
-        let x = if stamp.num_pos == 1i64 || stamp.num_pos == 4i64 { pw - margin - tw }
+        let x = if stamp.num_pos >= 10i64 {
+            let col = (stamp.num_pos - 10i64) % 3i64
+            if col == 2i64 { pw - margin - tw } else if col == 0i64 { margin } else { (pw - tw) / 2.0f64 }
+        } else if stamp.num_pos == 1i64 || stamp.num_pos == 4i64 { pw - margin - tw }
             else if stamp.num_pos == 2i64 || stamp.num_pos == 5i64 { margin }
             else { (pw - tw) / 2.0f64 }
-        let y = if stamp.num_pos == 3i64 || stamp.num_pos == 4i64 || stamp.num_pos == 5i64 { ph - margin - size }
+        let y = if stamp.num_pos >= 10i64 {
+            let row = (stamp.num_pos - 10i64) / 3i64
+            if row == 0i64 { ph - margin - size } else if row == 1i64 { (ph - size) / 2.0f64 } else { margin }
+        } else if stamp.num_pos == 3i64 || stamp.num_pos == 4i64 || stamp.num_pos == 5i64 { ph - margin - size }
             else { margin }
         b.push_str("q BT /BDF1 ${fmt_pt(size)} Tf ${fmt_pt(r)} ${fmt_pt(g)} ${fmt_pt(bl)} rg\n")
         b.push_str("${fmt_pt(x)} ${fmt_pt(y)} Td ($esc) Tj ET Q\n")

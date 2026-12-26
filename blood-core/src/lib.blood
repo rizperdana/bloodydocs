@@ -119,6 +119,21 @@ pub fn bd_strip_metadata(h: u64, data: [u8]) -> u32 {
     with_session(h, |mut s: bloodydocs_core.pdf.Session| -> u32 { bloodydocs_core.pdf.op_strip_doc(mut s, data) })
 }
 
+@export("bd_watermark_pdf")
+pub fn bd_watermark_pdf(h: u64, data: [u8], spec: [u8]) -> u32 {
+    with_session(h, |mut s: bloodydocs_core.pdf.Session| -> u32 { bloodydocs_core.pdf.op_watermark_doc(mut s, data, spec) })
+}
+
+@export("bd_page_numbers")
+pub fn bd_page_numbers(h: u64, data: [u8], spec: [u8]) -> u32 {
+    with_session(h, |mut s: bloodydocs_core.pdf.Session| -> u32 { bloodydocs_core.pdf.op_pagenumbers_doc(mut s, data, spec) })
+}
+
+@export("bd_images_to_pdf")
+pub fn bd_images_to_pdf(h: u64, bundle: [u8], spec: [u8]) -> u32 {
+    with_session(h, |mut s: bloodydocs_core.pdf.Session| -> u32 { bloodydocs_core.pdf.op_images_bundle(mut s, bundle, spec) })
+}
+
 // ---------- result buffer access ----------
 
 fn impl_out_len(h: u64) -> u32 {

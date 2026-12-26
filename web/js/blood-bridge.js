@@ -23,10 +23,10 @@ export const OP_ENGINE_MAP = {
   'extract-text': 'wasm',
   'update-metadata': 'fallback',
   organize: 'fallback',
-  'images-to-pdf': 'fallback',
+  'images-to-pdf': 'wasm',
   'pdf-to-images': 'fallback',
-  watermark: 'fallback',
-  'page-numbers': 'fallback',
+  watermark: 'wasm',
+  'page-numbers': 'wasm',
 };
 
 async function instantiateFrom(url) {
@@ -134,6 +134,13 @@ export function packBinaryBundle(buffers) {
   return out;
 }
 
+function bytesToHex(str = '') {
+  const bytes = enc.encode(String(str));
+  let out = '';
+  for (let i = 0; i < bytes.length; i++) out += bytes[i].toString(16).padStart(2, '0');
+  return out;
+}
+
 function stripExt(name = 'document.pdf') {
   return name.replace(/\.[^.]+$/, '');
 }
@@ -212,6 +219,64 @@ function runWasmOp(op, payload) {
     const r = withSession(exp, (s) => callWithBytes(() => files[0].bytes, (a) => exp.bd_compress_pdf(s, a.ptr, a.len, level)));
     if (r.rc !== 0) throw new Error(r.err || 'compress failed');
     return { kind: 'pdf', bytes: r.out, filename: `${stripExt(name)}-compressed.pdf` };
+  }
+
+  if (op === 'watermark') {
+    const spec = enc.encode([
+      `text_hex=${bytesToHex(options.text || 'CONFIDENTIAL')}`,
+      `size=${Number(options.size ?? 44)}`,
+      `alpha=${Number(options.opacity ?? 0.22)}`,
+      `angle=${Number(options.angle ?? 45)}`,
+      `tiled=${options.tiled ? 1 : 0}`,
+      `color=${options.color || '#f43f5e'}`,
+    ].join('\n') + '\n');
+    const r = withSession(exp, (s) => callWithBytes(() => files[0].bytes, (a) => {
+      const b = copyToWasm(exp, spec);
+      try { return exp.bd_watermark_pdf(s, a.ptr, a.len, b.ptr, b.len); } finally { freeWasm(exp, b); }
+    }));
+    if (r.rc !== 0) throw new Error(r.err || 'watermark failed');
+    return { kind: 'pdf', bytes: r.out, filename: `${stripExt(name)}-watermarked.pdf` };
+  }
+
+  if (op === 'page-numbers') {
+    const startAt = Math.max(1, Number(options.startAt ?? 1) || 1);
+    const fmt = options.format || 'page-of';
+    const template = fmt === 'page-of' ? 'Page {n} of {t}' : fmt === 'slash' ? '{n} / {t}' : '{n}';
+    const posMap = {
+      'top-left': 10, 'top-center': 11, 'top-right': 12,
+      'middle-left': 13, 'middle-center': 14, 'middle-right': 15,
+      'bottom-left': 16, 'bottom-center': 17, 'bottom-right': 18,
+    };
+    const spec = enc.encode([
+      `text_hex=${bytesToHex(template)}`,
+      `size=${Number(options.size ?? 11)}`,
+      `pos=${posMap[options.position] ?? 17}`,
+      `start=${startAt}`,
+    ].join('\n') + '\n');
+    const r = withSession(exp, (s) => callWithBytes(() => files[0].bytes, (a) => {
+      const b = copyToWasm(exp, spec);
+      try { return exp.bd_page_numbers(s, a.ptr, a.len, b.ptr, b.len); } finally { freeWasm(exp, b); }
+    }));
+    if (r.rc !== 0) throw new Error(r.err || 'page-numbers failed');
+    return { kind: 'pdf', bytes: r.out, filename: `${stripExt(name)}-numbered.pdf` };
+  }
+
+  if (op === 'images-to-pdf') {
+    const bundle = packBinaryBundle(files.map((f) => f.bytes));
+    const spec = enc.encode([
+      `page=${options.pageSize || 'fit'}`,
+      `orient=${options.orientation || 'auto'}`,
+      `margin=${Number(options.margin ?? 24)}`,
+    ].join('\n') + '\n');
+    const r = withSession(exp, (s) => {
+      const a = copyToWasm(exp, bundle);
+      try {
+        const b = copyToWasm(exp, spec);
+        try { return exp.bd_images_to_pdf(s, a.ptr, a.len, b.ptr, b.len); } finally { freeWasm(exp, b); }
+      } finally { freeWasm(exp, a); }
+    });
+    if (r.rc !== 0) throw new Error(r.err || 'images-to-pdf failed');
+    return { kind: 'pdf', bytes: r.out, filename: 'images-bloodydocs.pdf' };
   }
 
   if (op === 'sanitize') {

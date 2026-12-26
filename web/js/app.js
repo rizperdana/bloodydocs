@@ -1,6 +1,13 @@
 import { TOOLS, CATEGORY_META, getToolById } from './tools-registry.js';
 import { initEngine, runOperation, engineState } from './engine-client.js';
 import { generateSamplePdfBytes, quickInspectBytes } from './pdf-fallback-engine.js';
+import {
+  renderPreviewPanel,
+  renderOrganizerGrid,
+  renderResultPreview,
+  hydrateStudio,
+  refreshPreviewOverlay,
+} from './preview-ui.js';
 
 // ---------------------------------------------------------
 // Global App State
@@ -13,6 +20,9 @@ const state = {
   options: {},          // Tool-specific options
   busy: false,
   lastResult: null,
+  previewKey: null,     // "fileIdx:page" for the live preview
+  previewPage: 1,
+  previewToken: 0,
   heroStagedFiles: [],  // Files dropped on Hero before choosing a tool
   cmdSelectedIdx: 0,
 };
@@ -346,6 +356,8 @@ function openTool(toolId, initialFiles = []) {
   const tool = getToolById(toolId);
   if (!tool) return;
   state.activeToolId = toolId;
+  state.previewKey = null;
+  state.previewPage = 1;
 
   // Keep only compatible initial files
   if (initialFiles.length) {
@@ -412,6 +424,8 @@ function renderStudio() {
         <input type="file" id="studio-file-input" class="sr-only" ${tool.multiple ? 'multiple' : ''} accept="${tool.accept}" />
 
         ${renderStageFiles(tool)}
+        ${renderPreviewPanel(state, tool)}
+        ${tool.id === 'organize' && state.files.length ? renderOrganizerGrid(state) : ''}
 
         <div class="stage-drop-mini" id="studio-dropzone">
           <div style="font-weight:600;font-size:14px;">
@@ -420,7 +434,6 @@ function renderStudio() {
           <button type="button" class="btn btn-secondary btn-sm" id="studio-browse-btn">Browse Computer</button>
         </div>
 
-        ${tool.id === 'organize' && state.files.length ? renderPageOrganizerGrid() : ''}
         ${state.lastResult ? renderResultPanel(tool, state.lastResult) : ''}
       </div>
 
@@ -443,6 +456,30 @@ function renderStudio() {
   `;
 
   bindStudioEvents(tool);
+  hydrateStudio(state, tool, {
+    selectPage: (page, key) => {
+      state.previewPage = page;
+      state.previewKey = key || null;
+      renderStudio();
+    },
+    setRange: (spec, page) => {
+      state.options.range = spec;
+      if (page) {
+        state.previewPage = page;
+        state.previewKey = `0:${page}`;
+      }
+      renderStudio();
+    },
+    zoom: (url, caption) => openLightbox(url, caption),
+  });
+}
+
+function openLightbox(url, caption) {
+  const modal = $('#lightbox-modal');
+  if (!modal) return;
+  $('#lightbox-img').src = url;
+  $('#lightbox-caption').textContent = caption || '';
+  modal.classList.add('is-open');
 }
 
 function getActionLabel(tool) {
@@ -499,31 +536,8 @@ function renderStageFiles(tool) {
   `;
 }
 
-function renderPageOrganizerGrid() {
-  return `
-    <div style="margin-top:16px;">
-      <div style="font-size:13px;font-weight:600;color:var(--text-secondary);">
-        Page Layout (${state.pagePlan.filter((p) => !p.excluded).length} active of ${state.pagePlan.length})
-      </div>
-      <div class="pages-grid">
-        ${state.pagePlan
-          .map(
-            (p, pos) => `
-          <div class="page-tile ${p.excluded ? 'is-excluded' : ''}">
-            <div class="page-sheet" style="transform: rotate(${p.rotation}deg);">${p.index + 1}</div>
-            <div style="font-size:11px;color:var(--text-muted);" class="mono">${p.rotation ? `${p.rotation}°` : `Page ${p.index + 1}`}</div>
-            <div class="page-tile-controls">
-              <button type="button" class="mini-icon-btn" data-page-act="left:${pos}" title="Move earlier">←</button>
-              <button type="button" class="mini-icon-btn" data-page-act="rot:${pos}" title="Rotate 90°">↻</button>
-              <button type="button" class="mini-icon-btn ${p.excluded ? '' : 'danger'}" data-page-act="toggle:${pos}" title="${p.excluded ? 'Restore' : 'Remove'}">${p.excluded ? '+' : '✕'}</button>
-              <button type="button" class="mini-icon-btn" data-page-act="right:${pos}" title="Move later">→</button>
-            </div>
-          </div>`
-          )
-          .join('')}
-      </div>
-    </div>
-  `;
+function renderPageOrganizerGridLegacy() {
+  return renderOrganizerGrid(state);
 }
 
 function renderInspectorFields(tool) {
@@ -551,8 +565,8 @@ function renderInspectorFields(tool) {
 
     case 'organize':
       return `
-        <div style="font-size:13px;color:var(--text-secondary);line-height:1.6;">
-          Use the visual tiles on the left to <strong>reorder</strong> (← / →), <strong>rotate 90°</strong> (↻), or <strong>exclude</strong> (✕) pages before generating a clean PDF.
+        <div style="font-size:12.5px;color:var(--text-muted);line-height:1.6;">
+          Use the page tiles on the left to <strong>reorder</strong> (← / →), <strong>rotate 90°</strong> (↻), or <strong>exclude</strong> (✕) before generating a clean PDF.
         </div>`;
 
     case 'compress':
@@ -616,7 +630,7 @@ function renderInspectorFields(tool) {
           </div>
         </div>
         <div class="field">
-          <label><span>Margin</span><span class="mono">${o.margin ?? 24} pt</span></label>
+          <label><span>Margin</span><span class="mono" data-range-label="margin" data-suffix=" pt">${o.margin ?? 24} pt</span></label>
           <input type="range" min="0" max="64" step="4" value="${o.margin ?? 24}" data-range="margin" />
         </div>`;
 
@@ -651,15 +665,15 @@ function renderInspectorFields(tool) {
           <input id="opt-wm-text" class="input" data-opt="text" value="${esc(o.text || 'CONFIDENTIAL')}" />
         </div>
         <div class="field">
-          <label><span>Opacity</span><span class="mono">${Math.round((o.opacity ?? 0.22) * 100)}%</span></label>
+          <label><span>Opacity</span><span class="mono" data-range-label="opacity" data-percent="1" data-suffix="%">${Math.round((o.opacity ?? 0.22) * 100)}%</span></label>
           <input type="range" min="0.06" max="0.8" step="0.02" value="${o.opacity ?? 0.22}" data-range="opacity" />
         </div>
         <div class="field">
-          <label><span>Angle</span><span class="mono">${o.angle ?? 45}°</span></label>
+          <label><span>Angle</span><span class="mono" data-range-label="angle" data-suffix="°">${o.angle ?? 45}°</span></label>
           <input type="range" min="-90" max="90" step="5" value="${o.angle ?? 45}" data-range="angle" />
         </div>
         <div class="field">
-          <label><span>Font Size</span><span class="mono">${o.size ?? 44} pt</span></label>
+          <label><span>Font Size</span><span class="mono" data-range-label="size" data-suffix=" pt">${o.size ?? 44} pt</span></label>
           <input type="range" min="16" max="88" step="2" value="${o.size ?? 44}" data-range="size" />
         </div>
         <div class="field">
@@ -847,6 +861,8 @@ function renderResultPanel(tool, res) {
         <button type="button" class="btn btn-primary" id="download-result-btn">Download PDF</button>
       </div>
 
+      ${renderResultPreview(res)}
+
       <div class="chain-bar">
         <span class="chain-label">Chain output into next tool →</span>
         ${chainTargets
@@ -957,17 +973,26 @@ function bindStudioEvents(tool) {
   $$('[data-opt]').forEach((inp) => {
     inp.addEventListener('input', () => {
       state.options[inp.dataset.opt] = inp.value;
+      refreshPreviewOverlay(state, tool);
     });
   });
   $$('[data-range]').forEach((inp) => {
     inp.addEventListener('input', () => {
-      state.options[inp.dataset.range] = Number(inp.value);
-      renderStudio();
+      const key = inp.dataset.range;
+      state.options[key] = Number(inp.value);
+      const label = $(`[data-range-label="${key}"]`, $('#studio-view'));
+      if (label) {
+        const suffix = label.dataset.suffix || '';
+        const pct = label.dataset.percent === '1';
+        label.textContent = `${pct ? Math.round(Number(inp.value) * 100) : inp.value}${suffix}`;
+      }
+      refreshPreviewOverlay(state, tool);
     });
   });
   $$('[data-chk]').forEach((inp) => {
     inp.addEventListener('change', () => {
       state.options[inp.dataset.chk] = inp.checked;
+      refreshPreviewOverlay(state, tool);
     });
   });
   $$('[data-seg]').forEach((btn) => {
@@ -988,7 +1013,23 @@ function bindStudioEvents(tool) {
       );
       const opName = tool.id === 'inspect' ? (metaEdited ? 'update-metadata' : 'inspect') : tool.id;
       const options = tool.id === 'organize' ? { ...state.options, pagePlan: state.pagePlan } : state.options;
-      state.lastResult = await runOperation(opName, { files: state.files, options });
+      const result = await runOperation(opName, { files: state.files, options });
+      result.fileId = `result-${Date.now()}`;
+      if (result.bytes && !result.previewPages) {
+        try {
+          const { getNumPages } = await import('./pdf-preview.js');
+          result.previewPages = await getNumPages({
+            id: result.fileId,
+            name: result.filename,
+            type: 'application/pdf',
+            size: result.bytes.byteLength,
+            bytes: result.bytes,
+          });
+        } catch {
+          result.previewPages = 1;
+        }
+      }
+      state.lastResult = result;
       toast(`Completed in ${state.lastResult.telemetry.durationMs} ms`, 'success');
     } catch (err) {
       toast(err?.message || 'Operation failed', 'error');
@@ -1033,6 +1074,8 @@ function bindStudioEvents(tool) {
         bytes,
         meta: quickInspectBytes(bytes),
       };
+      state.previewKey = null;
+      state.previewPage = 1;
       openTool(nextTool, [chainedFile]);
       toast(`Chained into ${getToolById(nextTool).name}`, 'success');
     });
@@ -1045,6 +1088,8 @@ async function addFilesToStudio(tool, fileList) {
     state.files.push(...loaded);
   } else {
     state.files = [loaded[0]];
+    state.previewKey = null;
+    state.previewPage = 1;
     initToolDefaults(tool.id);
   }
   state.lastResult = null;
@@ -1117,6 +1162,7 @@ function openCmdPalette() {
 function closeModals() {
   $('#cmd-modal')?.classList.remove('is-open');
   $('#diag-modal')?.classList.remove('is-open');
+  $('#lightbox-modal')?.classList.remove('is-open');
 }
 
 // ---------------------------------------------------------
@@ -1176,6 +1222,9 @@ async function boot() {
   $('#open-cmd-palette')?.addEventListener('click', openCmdPalette);
   $('#engine-status-pill')?.addEventListener('click', openDiagnosticsModal);
   $('#close-diag-modal')?.addEventListener('click', closeModals);
+  $('#lightbox-modal')?.addEventListener('click', (e) => {
+    if (e.target === e.currentTarget) closeModals();
+  });
 
   // Modal backdrop close & keyboard shortcuts
   [$('#cmd-modal'), $('#diag-modal')].forEach((m) =>
@@ -1196,7 +1245,11 @@ async function boot() {
       return;
     }
     if (e.key === 'Escape') {
-      if ($('#cmd-modal').classList.contains('is-open') || $('#diag-modal').classList.contains('is-open')) {
+      if (
+        $('#cmd-modal').classList.contains('is-open') ||
+        $('#diag-modal').classList.contains('is-open') ||
+        $('#lightbox-modal')?.classList.contains('is-open')
+      ) {
         closeModals();
       }
       return;

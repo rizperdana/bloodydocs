@@ -216,3 +216,80 @@ test "merge bundle concatenates pages from two documents" {
     assert op_merge_bundle(mut s, bundle.view_of()) == 0u32
     assert parser.count_page_leaves(s.out.view_of()) == 3u32
 }
+
+// ---------- stamp + image ops ----------
+
+test "watermark stamps text on every page and keeps page count" {
+    let base = Session.new()
+    let plan = vec_u8_from_str("file=a.pdf\nb=400,300,FFFFFF\nb=400,300,FFFFFF\n")
+    assert op_build(mut base, plan.view_of()) == 0u32
+    let s = Session.new()
+    let spec = vec_u8_from_str("text_hex=4452414654\nsize=64\nalpha=0.3\nangle=30\ntiled=0\ncolor=#f43f5e\n")
+    assert op_watermark_doc(mut s, base.out.view_of(), spec.view_of()) == 0u32
+    assert parser.count_page_leaves(s.out.view_of()) == 2u32
+    assert parser.contains_token(s.out.view_of(), "/BDF1")
+    assert parser.contains_token(s.out.view_of(), "DRAFT")
+}
+
+test "tiled watermark repeats the text and uses an ExtGState alpha" {
+    let base = Session.new()
+    assert op_build(mut base, vec_u8_from_str("file=a.pdf\nb=595,842,FFFFFF\n").view_of()) == 0u32
+    let s = Session.new()
+    let spec = vec_u8_from_str("text_hex=4452414654\nsize=40\nalpha=0.2\nangle=45\ntiled=1\ncolor=#112233\n")
+    assert op_watermark_doc(mut s, base.out.view_of(), spec.view_of()) == 0u32
+    let txt = std.text.from_utf8_lossy(s.out.view_of())
+    assert parser.contains_token(s.out.view_of(), "/ExtGState")
+    assert parser.contains_token(s.out.view_of(), "/ca 0.2") || parser.contains_token(s.out.view_of(), "/ca 0.20")
+    assert parser.contains_token(s.out.view_of(), "0.2 0.1333 0.2 rg") == false
+}
+
+test "empty watermark text is rejected with a clear error" {
+    let base = Session.new()
+    assert op_build(mut base, vec_u8_from_str("file=a.pdf\nb=400,300,FFFFFF\n").view_of()) == 0u32
+    let s = Session.new()
+    let spec = vec_u8_from_str("size=44\nalpha=0.2\n")
+    assert op_watermark_doc(mut s, base.out.view_of(), spec.view_of()) == 104u32
+    assert s.err.len() > 0u64
+}
+
+test "page numbers stamp every page with a 9-grid position and start offset" {
+    let base = Session.new()
+    let plan = vec_u8_from_str("file=a.pdf\nb=400,300,FFFFFF\nb=400,300,FFFFFF\nb=400,300,FFFFFF\n")
+    assert op_build(mut base, plan.view_of()) == 0u32
+    let s = Session.new()
+    let spec = vec_u8_from_str("text_hex=50616765207b6e7d206f66207b747d\nsize=12\npos=12\nstart=3\n")
+    assert op_pagenumbers_doc(mut s, base.out.view_of(), spec.view_of()) == 0u32
+    assert parser.count_page_leaves(s.out.view_of()) == 3u32
+    let txt = std.text.from_utf8_lossy(s.out.view_of())
+    assert parser.contains_token(s.out.view_of(), "/BDF1")
+    assert txt.contains("Page 3 of 5")
+    assert txt.contains("Page 5 of 5")
+}
+
+test "images bundle builds one page per image with the requested page size" {
+    // 1x1 red PNG (base64-free literal bytes).
+    let png = hex_decode(std.bytes.of_str(
+        "89504e470d0a1a0a0000000d4948445200000001000000010802000000907753de0000000c4944415408d763f8cfc000000301010018dd8db00000000049454e44ae426082"
+    ).view_of())
+    assert png.len() > 40u64
+    let s = Session.new()
+    let idx = op_load(mut s, std.bytes.of_str("one.png").view_of(), png.view_of())
+    assert idx != 0u32
+    let bundle = std.bytes.Bytes.with_capacity(64)
+    bundle.push_u32_le(2u32)
+    bundle.push_u32_le(png.len().to_u32())
+    bundle.push_bytes(png.view_of())
+    bundle.push_u32_le(png.len().to_u32())
+    bundle.push_bytes(png.view_of())
+    let simg = Session.new()
+    let spec = vec_u8_from_str("page=fit\norient=auto\nmargin=24\n")
+    assert op_images_bundle(mut simg, bundle.view_of(), spec.view_of()) == 0u32
+    assert parser.count_page_leaves(simg.out.view_of()) == 2u32
+    assert parser.contains_token(simg.out.view_of(), "/Subtype /Image")
+
+    let simg2 = Session.new()
+    let spec2 = vec_u8_from_str("page=a4\norient=landscape\nmargin=10\n")
+    assert op_images_bundle(mut simg2, bundle.view_of(), spec2.view_of()) == 0u32
+    let t2 = std.text.from_utf8_lossy(simg2.out.view_of())
+    assert t2.contains("/MediaBox [ 0 0 841.89 595.28 ]")
+}
