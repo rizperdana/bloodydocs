@@ -132,7 +132,7 @@ export const TOOLS = [
     accept: '.pdf,application/pdf',
     multiple: false,
     minFiles: 1,
-    wasmExport: 'bd_extract_markdown',
+    wasmExport: null,
     icon: `<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect width="20" height="14" x="2" y="5" rx="2"/><path d="M6 15V9l3 3 3-3v6"/><path d="M18 15v-6"/><path d="m15 12 3 3 3-3"/></svg>`,
   },
   {
@@ -262,7 +262,7 @@ export const TOOLS = [
     accept: '.pdf,application/pdf',
     multiple: false,
     minFiles: 1,
-    wasmExport: 'bd_redact_boxes',
+    wasmExport: null,
     icon: `<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect width="18" height="18" x="3" y="3" rx="2"/><line x1="7" x2="17" y1="9" y2="9" stroke-width="3.5"/><line x1="7" x2="14" y1="15" y2="15" stroke-width="3.5"/></svg>`,
   },
   {
