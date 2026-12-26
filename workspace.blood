@@ -1,1 +1,1 @@
-Workspace { members: ["core", "cli"] }
+Workspace { members: ["blood-core"], toolchain: "0.0.23" }

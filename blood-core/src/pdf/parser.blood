@@ -1,0 +1,178 @@
+// PDF 1.x structural scanner & metadata inspector (Blood 0.0.23).
+namespace bloodydocs_core.pdf.parser
+
+@derive(Eq, Show)
+pub enum PdfError {
+    InvalidHeader,
+    MissingXref,
+    CorruptObject(u32),
+    InvalidPageRange(str),
+    EmptyInput,
+    EncryptedDocument,
+}
+
+pub fn PdfError.code(e: PdfError) -> i32 {
+    match e {
+        PdfError.InvalidHeader => 101,
+        PdfError.MissingXref => 102,
+        PdfError.CorruptObject(_) => 103,
+        PdfError.InvalidPageRange(_) => 104,
+        PdfError.EmptyInput => 105,
+        PdfError.EncryptedDocument => 106,
+    }
+}
+
+pub fn PdfError.message(e: PdfError) -> str {
+    match e {
+        PdfError.InvalidHeader => "Input does not start with a valid %PDF- header",
+        PdfError.MissingXref => "Could not locate PDF startxref / trailer table",
+        PdfError.CorruptObject(id) => "Failed to parse indirect object #${id}",
+        PdfError.InvalidPageRange(spec) => "Invalid page range specification: ${spec}",
+        PdfError.EmptyInput => "No input PDF bytes provided",
+        PdfError.EncryptedDocument => "Encrypted PDFs are not yet supported",
+    }
+}
+
+/// Validates the `%PDF-X.Y` signature and returns an owned version string.
+pub fn detect_version(data: [u8]) -> Result<str, PdfError> {
+    if data.len() < 8 {
+        return .Err(PdfError.InvalidHeader)
+    }
+    if data[0] != 37u8 || data[1] != 80u8 || data[2] != 68u8 || data[3] != 70u8 || data[4] != 45u8 {
+        return .Err(PdfError.InvalidHeader)
+    }
+    let major = data[5]
+    let dot = data[6]
+    let minor = data[7]
+    if dot != 46u8 || major < 48u8 || major > 57u8 || minor < 48u8 || minor > 57u8 {
+        return .Err(PdfError.InvalidHeader)
+    }
+    .Ok("${(major - 48u8)}.${(minor - 48u8)}")
+}
+
+fn is_ws(b: u8) -> bool {
+    b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8 || b == 12u8 || b == 0u8
+}
+
+fn matches_at(data: [u8], at: u64, needle: str) -> bool {
+    if at > data.len() || needle.len() > data.len() - at {
+        return false
+    }
+    for k in 0..needle.len() {
+        if data[at + k] != needle.byte(k) {
+            return false
+        }
+    }
+    true
+}
+
+pub fn contains_token(data: [u8], needle: str) -> bool {
+    let nb = needle.len()
+    if nb == 0 || nb > data.len() {
+        return false
+    }
+    let limit = data.len() - nb
+    let at: u64 = 0
+    while at <= limit {
+        if matches_at(data, at, needle) {
+            return true
+        }
+        at += 1
+    }
+    false
+}
+
+pub fn count_page_leaves(data: [u8]) -> u32 {
+    let count: u32 = 0
+    let n = data.len()
+    let i: u64 = 0
+    while i + 11u64 < n {
+        if matches_at(data, i, "/Type") {
+            let j: u64 = i + 5u64
+            while j < n && is_ws(data[j]) {
+                j += 1
+            }
+            if matches_at(data, j, "/Page") {
+                let after = j + 5u64
+                if after >= n || data[after] != 115u8 {
+                    count += 1
+                }
+                i = after
+                continue
+            }
+        }
+        i += 1
+    }
+    count
+}
+
+pub fn count_objects(data: [u8]) -> u32 {
+    let count: u32 = 0
+    let n = data.len()
+    let i: u64 = 0
+    while i + 6u64 < n {
+        if matches_at(data, i, "endobj") {
+            count += 1
+            i += 6u64
+            continue
+        }
+        i += 1
+    }
+    count
+}
+
+/// Extracts a parenthesized /Info string like `/Title (BloodyDocs)`, escaped minimally for JSON.
+fn pick_info(data: [u8], key: str) -> str {
+    let needle = "/${key}"
+    let nb = needle.len()
+    if nb == 0 || nb > data.len() {
+        return ""
+    }
+    let limit = data.len() - nb
+    let at: u64 = 0
+    while at <= limit {
+        if matches_at(data, at, needle) {
+            let j = at + nb
+            while j < data.len() && is_ws(data[j]) { j += 1 }
+            if j < data.len() && data[j] == 40u8 {
+                j += 1
+                let b = std.bytes.Bytes.with_capacity(32)
+                while j < data.len() && data[j] != 41u8 && data[j] != 10u8 && data[j] != 13u8 && b.len() < 160u64 {
+                    let ch = data[j]
+                    if ch == 92u8 && j + 1u64 < data.len() {
+                        j += 1
+                        b.push_byte(data[j])
+                    } else if ch == 34u8 {
+                        b.push_str("\\\"")
+                    } else if ch == 92u8 {
+                        b.push_str("\\\\")
+                    } else if ch >= 32u8 && ch <= 126u8 {
+                        b.push_byte(ch)
+                    }
+                    j += 1
+                }
+                return b.to_str() ?? ""
+            }
+        }
+        at += 1
+    }
+    ""
+}
+
+/// Fast structural report as JSON bytes, shaped like `quickInspectBytes` in the JS fallback.
+pub fn inspect(data: [u8]) -> Result<Vec<u8>, PdfError> {
+    if data.len() < 8 {
+        return .Err(PdfError.EmptyInput)
+    }
+    let version = detect_version(data)?
+    let page_count = count_page_leaves(data)
+    let encrypted = contains_token(data, "/Encrypt")
+    let has_metadata = contains_token(data, "/Metadata") || contains_token(data, "/Info")
+    let title = pick_info(data, "Title")
+    let author = pick_info(data, "Author")
+    let subject = pick_info(data, "Subject")
+    let producer = pick_info(data, "Producer")
+    let b = std.bytes.Bytes.with_capacity(256)
+    b.push_str("{\"version\":\"${version}\",\"page_count\":${page_count},\"byte_size\":${data.len()},\"object_count\":${count_objects(data)},\"encrypted\":${encrypted},\"has_metadata\":${has_metadata},\"title\":\"${title}\",\"author\":\"${author}\",\"subject\":\"${subject}\",\"producer\":\"${producer}\"}")
+    .Ok(b.into_vec())
+}

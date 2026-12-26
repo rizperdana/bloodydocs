@@ -1,0 +1,146 @@
+/// High-level PDF operations for the freestanding WASM ABI.
+namespace bloodydocs_core.pdf
+
+/// "1-3, 5, 7-9" -> 1-based page numbers. Empty spec means all pages.
+pub fn parse_page_ranges(spec: [u8], max_pages: u32) -> Result<Vec<u32>, parser.PdfError> {
+    let maxp = max_pages.to_u64()
+    let txt = trim_ascii(spec)
+    let out: Vec<u32> = []
+    if txt.len() == 0 {
+        let p: u32 = 1
+        while p <= max_pages {
+            out.push(p)
+            p += 1
+        }
+        return .Ok(out)
+    }
+    let s = std.text.from_utf8_lossy(txt)
+    for part in s.split(",") {
+        let token = part.trim()
+        if token.len() == 0 { continue }
+        let tb = std.bytes.of_str(token)
+        let dash = std.bytes.find_byte(tb.view_of(), 0u64, tb.len(), 45u8)
+        if dash < tb.len() && dash > 0u64 {
+            let a = parse_u32_bytes(tb.view_of()[0..dash])?
+            let b = parse_u32_bytes(tb.view_of()[dash + 1u64..tb.len()])?
+            let au = a.to_u64()
+            let bu = b.to_u64()
+            if au == 0u64 || bu < au || bu > maxp {
+                return .Err(parser.PdfError.InvalidPageRange(token.clone()))
+            }
+            let p = a
+            while p <= b {
+                out.push(p)
+                p += 1
+            }
+        } else {
+            let v = parse_u32_bytes(tb.view_of())?
+            if v == 0u32 || v.to_u64() > maxp {
+                return .Err(parser.PdfError.InvalidPageRange(token.clone()))
+            }
+            out.push(v)
+        }
+    }
+    if out.len() == 0u64 {
+        return .Err(parser.PdfError.InvalidPageRange(s))
+    }
+    .Ok(out)
+}
+
+fn parse_u32_bytes(t: [u8]) -> Result<u32, parser.PdfError> {
+    if t.len() == 0 || t.len() > 9u64 {
+        return .Err(parser.PdfError.InvalidPageRange(std.text.from_utf8_lossy(t)))
+    }
+    let acc: u32 = 0
+    for i in 0..t.len() {
+        let ch = t[i]
+        if ch < 48u8 || ch > 57u8 {
+            return .Err(parser.PdfError.InvalidPageRange(std.text.from_utf8_lossy(t)))
+        }
+        acc = acc * 10u32 + (ch - 48u8).to_u32()
+    }
+    .Ok(acc)
+}
+
+/// Normalizes any rotation into {0, 90, 180, 270}.
+pub fn normalize_rotation(current: i32, delta: i32) -> i32 {
+    let raw = (current + delta) % 360
+    let pos = if raw < 0 { raw + 360 } else { raw }
+    ((pos + 45) / 90 % 4) * 90
+}
+
+fn read_u32_le(bundle: [u8], at: u64) -> u64 {
+    bundle[at].to_u64()
+        | (bundle[at + 1u64].to_u64() << 8)
+        | (bundle[at + 2u64].to_u64() << 16)
+        | (bundle[at + 3u64].to_u64() << 24)
+}
+
+/// Loads every PDF in [u32 count][u32 len][bytes]... into the session.
+/// Returns the number loaded, or 0 with `s.err` set.
+pub fn load_bundle_pdfs(mut s: Session, bundle: [u8], base_name: str) -> u32 {
+    if bundle.len() < 4u64 {
+        set_err(mut s, "bundle is empty")
+        return 0u32
+    }
+    let count = read_u32_le(bundle, 0u64)
+    if count == 0u64 {
+        set_err(mut s, "bundle has no files")
+        return 0u32
+    }
+    let cursor: u64 = 4u64
+    let loaded: u32 = 0
+    while (loaded.to_u64()) < count {
+        if cursor + 4u64 > bundle.len() {
+            set_err(mut s, "bundle is truncated")
+            return 0u32
+        }
+        let len = read_u32_le(bundle, cursor)
+        cursor += 4u64
+        if len > bundle.len() - cursor {
+            set_err(mut s, "bundle is truncated")
+            return 0u32
+        }
+        let nm = "${base_name}-${loaded + 1u32}.pdf"
+        let nb = vec_u8_from_str(nm)
+        let idx = op_load(mut s, nb.view_of(), bundle[cursor..cursor + len])
+        if idx == 0u32 { return 0u32 }
+        cursor += len
+        loaded += 1u32
+    }
+    loaded
+}
+
+/// Loads every image in a bundle into the session.
+pub fn load_bundle_images(mut s: Session, bundle: [u8], base_name: str) -> u32 {
+    if bundle.len() < 4u64 {
+        set_err(mut s, "bundle is empty")
+        return 0u32
+    }
+    let count = read_u32_le(bundle, 0u64)
+    if count == 0u64 {
+        set_err(mut s, "bundle has no images")
+        return 0u32
+    }
+    let cursor: u64 = 4u64
+    let loaded: u32 = 0
+    while (loaded.to_u64()) < count {
+        if cursor + 4u64 > bundle.len() {
+            set_err(mut s, "bundle is truncated")
+            return 0u32
+        }
+        let len = read_u32_le(bundle, cursor)
+        cursor += 4u64
+        if len > bundle.len() - cursor {
+            set_err(mut s, "bundle is truncated")
+            return 0u32
+        }
+        let nm = "${base_name}-${loaded + 1u32}.img"
+        let nb = vec_u8_from_str(nm)
+        let idx = op_load(mut s, nb.view_of(), bundle[cursor..cursor + len])
+        if idx == 0u32 { return 0u32 }
+        cursor += len
+        loaded += 1u32
+    }
+    loaded
+}

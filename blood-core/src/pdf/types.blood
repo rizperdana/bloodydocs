@@ -1,5 +1,5 @@
 /// Shared simple types used by session, builder, and ops.
-namespace bloodydocs
+namespace bloodydocs_core.pdf
 
 pub struct DocEntry {
     pub data: Vec<u8>,

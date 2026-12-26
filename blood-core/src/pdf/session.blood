@@ -1,5 +1,5 @@
 /// Session state, plan parsing, and the wasm export surface for BloodyDocs.
-namespace bloodydocs
+namespace bloodydocs_core.pdf
 
 pub struct Session {
     pub docs: Vec<DocEntry>,
@@ -13,7 +13,7 @@ pub fn Session.new() -> Session {
     Session { docs: [], imgs: [], out: [], meta: [], err: [] }
 }
 
-fn set_err(mut s: Session, msg: str) {
+pub fn set_err(mut s: Session, msg: str) {
     s.err = vec_u8_from_str(msg)
 }
 
@@ -198,7 +198,7 @@ pub fn build_from_plan(mut s: Session, plan: [u8]) -> u32 fails { Failure } {
         if plans.len() == 0 {
             fail Failure.Bad { msg: "no pages selected for ${f.name}" }
         }
-        let out: Vec<u8> = rebuild_multi(s.docs.view_of(), s.imgs.view_of(), plans, pp.compress, pp.stamp)?
+        let out: Vec<u8> = rebuild_multi(s.docs.view_of(), s.imgs.view_of(), plans, pp.compress, pp.stamp, pp.strip_info)?
         s.out = out
         let meta = std.bytes.Bytes.new()
         meta.push_str("{\"files\":[{\"name\":")
@@ -216,7 +216,7 @@ pub fn build_from_plan(mut s: Session, plan: [u8]) -> u32 fails { Failure } {
         let f = pp.files[fi]
         let plans = pp.plans[f.plan_start.to_u64()..f.plan_end.to_u64()]
         if plans.len() == 0 { continue }
-        let out: Vec<u8> = rebuild_multi(s.docs.view_of(), s.imgs.view_of(), plans, pp.compress, pp.stamp)?
+        let out: Vec<u8> = rebuild_multi(s.docs.view_of(), s.imgs.view_of(), plans, pp.compress, pp.stamp, pp.strip_info)?
         if count > 0 { meta.push_byte(',') }
         meta.push_str("{\"name\":")
         push_json_str(mut meta, f.name)
@@ -244,6 +244,8 @@ pub struct ParsedPlan {
     /// 0 = copy streams as-is, 1 = deflate unfiltered streams, 2 = re-deflate FlateDecode streams at level 9.
     pub compress: u32,
     pub stamp: StampSpec,
+    /// 1 = omit the /Info dictionary (strip_metadata).
+    pub strip_info: bool,
 }
 
 fn field_bool(val: [u8], key: [u8], fallback: bool) -> bool {
@@ -270,6 +272,7 @@ pub fn parse_plan(plan: [u8]) -> ParsedPlan fails { Failure } {
     let plans: Vec<Plan> = []
     let bg: u32 = 0xFF_FFFFu32
     let compress: u32 = 0u32
+    let strip_info: bool = false
     let stamp = StampSpec.none()
     let ranges = split_ranges(plan, '\n')
     let lines: Vec<(u64, u64)> = []
@@ -294,6 +297,8 @@ pub fn parse_plan(plan: [u8]) -> ParsedPlan fails { Failure } {
             bg = parse_hex_color(val, 0xFF_FFFFu32)
         } else if bytes_is(key, "compress") {
             compress = parse_u64(val, 0u64).to_u32()
+        } else if bytes_is(key, "strip") {
+            strip_info = parse_u64(val, 0u64) != 0u64
         } else if bytes_is(key, "wm") {
             // wm=on,text,size,RRGGBB,alpha,angle
             let parts = split_ranges(val, ',')
@@ -401,7 +406,7 @@ pub fn parse_plan(plan: [u8]) -> ParsedPlan fails { Failure } {
             files[i].plan_end = end
         }
     }
-    ParsedPlan { files, plans, bg, compress, stamp }
+    ParsedPlan { files, plans, bg, compress, stamp, strip_info }
 }
 
 fn read_u64_at(s: [u8], at: u64) -> u64 {
@@ -434,141 +439,157 @@ pub fn list_json(s: Session) -> str {
     out.to_str() ?? "{}"
 }
 
-// ---------- plain implementations (callable from Blood, wrapped by @export) ----------
+// ---------- one-shot helpers (used by the kit ABI) ----------
 
-fn impl_out_len(h: u64) -> u32 {
-    match std.hot.try_with_box<Session, u32>(h, |s: Session| -> u32 { s.out.len().to_u32() }) {
-        .Some { value } => value,
-        .None => 0u32,
+pub fn op_inspect_raw(mut s: Session, data: [u8]) -> u32 {
+    clear_result(mut s)
+    if data.len() < 5u64 {
+        set_err(mut s, "not a PDF file")
+        return 1u32
     }
-}
-
-fn impl_meta_len(h: u64) -> u32 {
-    match std.hot.try_with_box<Session, u32>(h, |s: Session| -> u32 { s.meta.len().to_u32() }) {
-        .Some { value } => value,
-        .None => 0u32,
-    }
-}
-
-fn impl_err_len(h: u64) -> u32 {
-    match std.hot.try_with_box<Session, u32>(h, |s: Session| -> u32 { s.err.len().to_u32() }) {
-        .Some { value } => value,
-        .None => 0u32,
-    }
-}
-
-fn impl_copy_vec(h: u64, which: u32, mut dst: [u8]) -> u32 {
-    let taken = std.hot.try_box_take<Session>(h)
-    match taken {
-        .Some { value } => {
-            let src: [u8] = if which == 0u32 { value.out.view_of() } else if which == 1u32 { value.meta.view_of() } else { value.err.view_of() }
-            let n = std.num.min<u64>(src.len(), dst.len())
-            if n > 0 { std.slice.copy_bytes(mut dst, src[0..n]) }
-            let _ = std.hot.try_box_put<Session>(h, move value)
-            n.to_u32()
-        },
-        .None => 0u32,
-    }
-}
-
-fn impl_copy_out(h: u64, mut dst: [u8]) -> u32 { impl_copy_vec(h, 0u32, mut dst) }
-fn impl_copy_meta(h: u64, mut dst: [u8]) -> u32 { impl_copy_vec(h, 1u32, mut dst) }
-fn impl_copy_err(h: u64, mut dst: [u8]) -> u32 { impl_copy_vec(h, 2u32, mut dst) }
-
-// ---------- wasm exports ----------
-
-@export("bd_session_new")
-pub fn bd_session_new() -> u64 {
-    match std.hot.try_box_new<Session>(Session.new()) {
-        .Ok { value } => value,
-        .Err { .. } => 0u64,
-    }
-}
-
-@export("bd_session_free")
-pub fn bd_session_free(h: u64) -> u32 {
-    if std.hot.try_box_drop<Session>(h) { 1u32 } else { 0u32 }
-}
-
-@export("bd_load")
-pub fn bd_load(h: u64, name: [u8], data: [u8]) -> u32 {
-    match std.hot.try_with_box_mut<Session, u32>(h, |mut s: Session| -> u32 {
-        bloodydocs.op_load(mut s, name, data)
-    }) {
-        .Some { value } => value,
-        .None => 0xFFFF_FFFEu32,
-    }
-}
-
-@export("bd_list")
-pub fn bd_list(h: u64) -> u32 {
-    match std.hot.try_with_box_mut<Session, u32>(h, |mut s: Session| -> u32 {
-        s.out = vec_u8_from_str(list_json(s))
-        s.meta.clear()
-        s.err.clear()
+    try {
+        let info = inspect_bytes(data)?
+        s.out = vec_u8_from_str(info)
         0u32
-    }) {
-        .Some { value } => value,
-        .None => 0xFFFF_FFFEu32,
+    } catch { e => {
+        set_err(mut s, failure_msg(e))
+        1u32
+    } }
+}
+
+pub fn op_text_raw(mut s: Session, data: [u8]) -> u32 {
+    clear_result(mut s)
+    if data.len() < 5u64 {
+        set_err(mut s, "not a PDF file")
+        return 1u32
+    }
+    let nb = vec_u8_from_str("input.pdf")
+    let idx = op_load(mut s, nb.view_of(), data)
+    if idx == 0u32 { return 1u32 }
+    op_text(mut s, idx)
+}
+
+// ---------- kit ABI ops (single document in s.docs[0], or bundle) ----------
+
+fn load_first(mut s: Session, data: [u8]) -> u32 {
+    let nb = vec_u8_from_str("input.pdf")
+    op_load(mut s, nb.view_of(), data)
+}
+
+fn page_count_of(s: Session, doc_idx: u32) -> u64 {
+    if doc_idx == 0u32 || doc_idx.to_u64() > s.docs.len() { return 0u64 }
+    s.docs[doc_idx.to_u64() - 1u64].pages
+}
+
+/// Builds a plan that copies the whole document, with optional rotate/compress/strip.
+fn simple_plan(doc_idx: u32, pages: u64, rot: i64, compress: u32, strip: bool) -> Vec<u8> {
+    let b = std.bytes.Bytes.with_capacity(128)
+    if compress > 0u32 { b.push_str("compress=${compress}\n") }
+    if strip { b.push_str("strip=1\n") }
+    b.push_str("file=bloodydocs.pdf\n")
+    let p: u64 = 1u64
+    while p <= pages {
+        b.push_str("p=${doc_idx},${p},${rot}\n")
+        p += 1u64
+    }
+    b.into_vec()
+}
+
+/// bd_inspect_pdf: JSON report shaped like the JS fallback's quickInspectBytes.
+pub fn op_inspect_quick(mut s: Session, data: [u8]) -> u32 {
+    clear_result(mut s)
+    match parser.inspect(data) {
+        .Ok(out) => { s.out = out; 0u32 },
+        .Err(e) => { set_err(mut s, e.message()); e.code().to_u32() }
     }
 }
 
-@export("bd_inspect")
-pub fn bd_inspect(h: u64, doc_idx: u32) -> u32 {
-    match std.hot.try_with_box_mut<Session, u32>(h, |mut s: Session| -> u32 {
-        bloodydocs.op_inspect(mut s, doc_idx)
-    }) {
-        .Some { value } => value,
-        .None => 0xFFFF_FFFEu32,
+/// bd_merge_pdfs: bundle of PDFs → one PDF in upload order.
+pub fn op_merge_bundle(mut s: Session, bundle: [u8]) -> u32 {
+    clear_result(mut s)
+    let loaded = load_bundle_pdfs(mut s, bundle, "doc")
+    if loaded == 0u32 {
+        if s.err.len() == 0u64 { set_err(mut s, "merge failed: no readable PDFs") }
+        return 1u32
     }
+    let plan = std.bytes.Bytes.with_capacity(256)
+    plan.push_str("compress=2\nfile=bloodydocs.pdf\n")
+    let di: u32 = 1u32
+    while di <= loaded {
+        let n = page_count_of(s, di)
+        let p: u64 = 1u64
+        while p <= n {
+            plan.push_str("p=${di},${p},0\n")
+            p += 1u64
+        }
+        di += 1u32
+    }
+    op_build(mut s, plan.view_of())
 }
 
-@export("bd_text")
-pub fn bd_text(h: u64, doc_idx: u32) -> u32 {
-    match std.hot.try_with_box_mut<Session, u32>(h, |mut s: Session| -> u32 {
-        bloodydocs.op_text(mut s, doc_idx)
-    }) {
-        .Some { value } => value,
-        .None => 0xFFFF_FFFEu32,
+/// bd_split_pdf: extract the pages named by "1-3, 5, 8-10" into a standalone PDF.
+pub fn op_split_spec(mut s: Session, data: [u8], spec: [u8]) -> u32 {
+    clear_result(mut s)
+    let doc_idx = load_first(mut s, data)
+    if doc_idx == 0u32 { return 1u32 }
+    let total = page_count_of(s, doc_idx).to_u32()
+    let selected = match parse_page_ranges(spec, total) {
+        .Ok(v) => v,
+        .Err(e) => { set_err(mut s, e.message()); return e.code().to_u32() }
     }
+    let plan = std.bytes.Bytes.with_capacity(128)
+    plan.push_str("file=bloodydocs.pdf\n")
+    for n in selected {
+        plan.push_str("p=${doc_idx},${n},0\n")
+    }
+    op_build(mut s, plan.view_of())
 }
 
-@export("bd_build")
-pub fn bd_build(h: u64, plan: [u8]) -> u32 {
-    match std.hot.try_with_box_mut<Session, u32>(h, |mut s: Session| -> u32 {
-        bloodydocs.op_build(mut s, plan)
-    }) {
-        .Some { value } => value,
-        .None => 0xFFFF_FFFEu32,
+/// bd_rotate_pdf: rotate all (empty spec) or listed pages by a multiple of 90.
+pub fn op_rotate_doc(mut s: Session, data: [u8], degrees: i32, spec: [u8]) -> u32 {
+    clear_result(mut s)
+    let doc_idx = load_first(mut s, data)
+    if doc_idx == 0u32 { return 1u32 }
+    let total = page_count_of(s, doc_idx).to_u32()
+    let delta = normalize_rotation(0i32, degrees).to_i64()
+    let selected = match parse_page_ranges(spec, total) {
+        .Ok(v) => v,
+        .Err(e) => { set_err(mut s, e.message()); return e.code().to_u32() }
     }
+    // Keep every page; apply the delta only to the selected ones.
+    let plan = std.bytes.Bytes.with_capacity(128)
+    plan.push_str("file=bloodydocs.pdf\n")
+    let p: u32 = 1u32
+    while p <= total {
+        let d: i64 = 0i64
+        for n in selected {
+            if n == p { d = delta }
+        }
+        plan.push_str("p=${doc_idx},${p},${d}\n")
+        p += 1u32
+    }
+    op_build(mut s, plan.view_of())
 }
 
-@export("bd_out_len")
-pub fn bd_out_len(h: u64) -> u32 { impl_out_len(h) }
-
-@export("bd_meta_len")
-pub fn bd_meta_len(h: u64) -> u32 { impl_meta_len(h) }
-
-@export("bd_err_len")
-pub fn bd_err_len(h: u64) -> u32 { impl_err_len(h) }
-
-@export("bd_out_copy")
-pub fn bd_out_copy(h: u64, mut dst: [u8]) -> u32 { impl_copy_out(h, mut dst) }
-
-@export("bd_meta_copy")
-pub fn bd_meta_copy(h: u64, mut dst: [u8]) -> u32 { impl_copy_meta(h, mut dst) }
-
-@export("bd_err_copy")
-pub fn bd_err_copy(h: u64, mut dst: [u8]) -> u32 { impl_copy_err(h, mut dst) }
-
-@export("bd_abi")
-pub fn bd_abi() -> u32 { 0x4244_0001u32 }
-
-@export("bd_root")
-pub fn root(flag: u32) -> u32 {
-    if flag == 0x4244_5244 {
-        let s = Session.new()
-        let _ = s.docs.len()
-    }
-    0x4244_5244
+/// bd_compress_pdf: rebuild the document with level-9 Flate recompression.
+/// level 1 = keep unfiltered streams, 2/3 = re-deflate every FlateDecode stream.
+pub fn op_compress_doc(mut s: Session, data: [u8], level: i32) -> u32 {
+    clear_result(mut s)
+    let doc_idx = load_first(mut s, data)
+    if doc_idx == 0u32 { return 1u32 }
+    let total = page_count_of(s, doc_idx)
+    let comp: u32 = if level <= 1i32 { 1u32 } else { 2u32 }
+    let plan = simple_plan(doc_idx, total, 0i64, comp, false)
+    op_build(mut s, plan.view_of())
 }
+
+/// bd_strip_metadata: rebuild without the /Info dictionary (no /Author, /Producer, etc.).
+pub fn op_strip_doc(mut s: Session, data: [u8]) -> u32 {
+    clear_result(mut s)
+    let doc_idx = load_first(mut s, data)
+    if doc_idx == 0u32 { return 1u32 }
+    let total = page_count_of(s, doc_idx)
+    let plan = simple_plan(doc_idx, total, 0i64, 0u32, true)
+    op_build(mut s, plan.view_of())
+}
+

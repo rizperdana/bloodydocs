@@ -1,0 +1,168 @@
+// BloodyDocs Core — Freestanding WebAssembly C-ABI (Blood 0.0.23)
+//
+// Every op works on a session handle created by `bd_session_new` and freed by
+// `bd_session_free`. Results land in three session buffers: out (bytes),
+// meta (JSON), err (message). JS reads them with bd_out_len/bd_out_copy etc.
+namespace bloodydocs_core
+
+pub const ABI: u32 = 0x4244_0002u32
+
+@export("bd_version")
+pub fn bd_version() -> u32 { (0u32 << 16) | (2u32 << 8) | 0u32 }
+
+@export("bd_abi")
+pub fn bd_abi() -> u32 { ABI }
+
+@export("bd_session_new")
+pub fn bd_session_new() -> u64 {
+    match std.hot.try_box_new<bloodydocs_core.pdf.Session>(bloodydocs_core.pdf.Session.new()) {
+        .Ok { value } => value,
+        .Err { .. } => 0u64,
+    }
+}
+
+@export("bd_session_free")
+pub fn bd_session_free(h: u64) -> u32 {
+    if std.hot.try_box_drop<bloodydocs_core.pdf.Session>(h) { 1u32 } else { 0u32 }
+}
+
+@export("bd_load")
+pub fn bd_load(h: u64, name: [u8], data: [u8]) -> u32 {
+    match std.hot.try_with_box_mut<bloodydocs_core.pdf.Session, u32>(h, |mut s: bloodydocs_core.pdf.Session| -> u32 {
+        bloodydocs_core.pdf.op_load(mut s, name, data)
+    }) {
+        .Some { value } => value,
+        .None => 0xFFFF_FFFEu32,
+    }
+}
+
+@export("bd_list")
+pub fn bd_list(h: u64) -> u32 {
+    match std.hot.try_with_box_mut<bloodydocs_core.pdf.Session, u32>(h, |mut s: bloodydocs_core.pdf.Session| -> u32 {
+        s.out = bloodydocs_core.pdf.vec_u8_from_str(bloodydocs_core.pdf.list_json(s))
+        s.meta.clear()
+        s.err.clear()
+        0u32
+    }) {
+        .Some { value } => value,
+        .None => 0xFFFF_FFFEu32,
+    }
+}
+
+@export("bd_inspect")
+pub fn bd_inspect(h: u64, doc_idx: u32) -> u32 {
+    match std.hot.try_with_box_mut<bloodydocs_core.pdf.Session, u32>(h, |mut s: bloodydocs_core.pdf.Session| -> u32 {
+        bloodydocs_core.pdf.op_inspect(mut s, doc_idx)
+    }) {
+        .Some { value } => value,
+        .None => 0xFFFF_FFFEu32,
+    }
+}
+
+@export("bd_text")
+pub fn bd_text(h: u64, doc_idx: u32) -> u32 {
+    match std.hot.try_with_box_mut<bloodydocs_core.pdf.Session, u32>(h, |mut s: bloodydocs_core.pdf.Session| -> u32 {
+        bloodydocs_core.pdf.op_text(mut s, doc_idx)
+    }) {
+        .Some { value } => value,
+        .None => 0xFFFF_FFFEu32,
+    }
+}
+
+@export("bd_build")
+pub fn bd_build(h: u64, plan: [u8]) -> u32 {
+    match std.hot.try_with_box_mut<bloodydocs_core.pdf.Session, u32>(h, |mut s: bloodydocs_core.pdf.Session| -> u32 {
+        bloodydocs_core.pdf.op_build(mut s, plan)
+    }) {
+        .Some { value } => value,
+        .None => 0xFFFF_FFFEu32,
+    }
+}
+
+// ---------- kit ABI: flat PDF ops on a session handle ----------
+// Each returns 0 on success; result bytes in `out`, JSON in `meta`, message in `err`.
+
+fn with_session(h: u64, f: (mut bloodydocs_core.pdf.Session) -> u32 from { f }) -> u32 {
+    match std.hot.try_with_box_mut<bloodydocs_core.pdf.Session, u32>(h, f) {
+        .Some { value } => value,
+        .None => 0xFFFF_FFFEu32,
+    }
+}
+
+@export("bd_inspect_pdf")
+pub fn bd_inspect_pdf(h: u64, data: [u8]) -> u32 {
+    with_session(h, |mut s: bloodydocs_core.pdf.Session| -> u32 { bloodydocs_core.pdf.op_inspect_quick(mut s, data) })
+}
+
+@export("bd_merge_pdfs")
+pub fn bd_merge_pdfs(h: u64, bundle: [u8]) -> u32 {
+    with_session(h, |mut s: bloodydocs_core.pdf.Session| -> u32 { bloodydocs_core.pdf.op_merge_bundle(mut s, bundle) })
+}
+
+@export("bd_split_pdf")
+pub fn bd_split_pdf(h: u64, data: [u8], spec: [u8]) -> u32 {
+    with_session(h, |mut s: bloodydocs_core.pdf.Session| -> u32 { bloodydocs_core.pdf.op_split_spec(mut s, data, spec) })
+}
+
+@export("bd_rotate_pdf")
+pub fn bd_rotate_pdf(h: u64, data: [u8], degrees: i32, spec: [u8]) -> u32 {
+    with_session(h, |mut s: bloodydocs_core.pdf.Session| -> u32 { bloodydocs_core.pdf.op_rotate_doc(mut s, data, degrees, spec) })
+}
+
+@export("bd_compress_pdf")
+pub fn bd_compress_pdf(h: u64, data: [u8], level: i32) -> u32 {
+    with_session(h, |mut s: bloodydocs_core.pdf.Session| -> u32 { bloodydocs_core.pdf.op_compress_doc(mut s, data, level) })
+}
+
+@export("bd_strip_metadata")
+pub fn bd_strip_metadata(h: u64, data: [u8]) -> u32 {
+    with_session(h, |mut s: bloodydocs_core.pdf.Session| -> u32 { bloodydocs_core.pdf.op_strip_doc(mut s, data) })
+}
+
+// ---------- result buffer access ----------
+
+fn impl_out_len(h: u64) -> u32 {
+    match std.hot.try_with_box<bloodydocs_core.pdf.Session, u32>(h, |s: bloodydocs_core.pdf.Session| -> u32 { s.out.len().to_u32() }) {
+        .Some { value } => value,
+        .None => 0u32,
+    }
+}
+fn impl_meta_len(h: u64) -> u32 {
+    match std.hot.try_with_box<bloodydocs_core.pdf.Session, u32>(h, |s: bloodydocs_core.pdf.Session| -> u32 { s.meta.len().to_u32() }) {
+        .Some { value } => value,
+        .None => 0u32,
+    }
+}
+fn impl_err_len(h: u64) -> u32 {
+    match std.hot.try_with_box<bloodydocs_core.pdf.Session, u32>(h, |s: bloodydocs_core.pdf.Session| -> u32 { s.err.len().to_u32() }) {
+        .Some { value } => value,
+        .None => 0u32,
+    }
+}
+
+fn impl_copy_vec(h: u64, which: u32, mut dst: [u8]) -> u32 {
+    let taken = std.hot.try_box_take<bloodydocs_core.pdf.Session>(h)
+    match taken {
+        .Some { value } => {
+            let src: [u8] = if which == 0u32 { value.out.view_of() } else if which == 1u32 { value.meta.view_of() } else { value.err.view_of() }
+            let n = std.num.min<u64>(src.len(), dst.len())
+            if n > 0u64 { std.slice.copy_bytes(mut dst, src[0..n]) }
+            let _ = std.hot.try_box_put<bloodydocs_core.pdf.Session>(h, move value)
+            n.to_u32()
+        },
+        .None => 0u32,
+    }
+}
+
+@export("bd_out_len")
+pub fn bd_out_len(h: u64) -> u32 { impl_out_len(h) }
+@export("bd_meta_len")
+pub fn bd_meta_len(h: u64) -> u32 { impl_meta_len(h) }
+@export("bd_err_len")
+pub fn bd_err_len(h: u64) -> u32 { impl_err_len(h) }
+@export("bd_out_copy")
+pub fn bd_out_copy(h: u64, mut dst: [u8]) -> u32 { impl_copy_vec(h, 0u32, mut dst) }
+@export("bd_meta_copy")
+pub fn bd_meta_copy(h: u64, mut dst: [u8]) -> u32 { impl_copy_vec(h, 1u32, mut dst) }
+@export("bd_err_copy")
+pub fn bd_err_copy(h: u64, mut dst: [u8]) -> u32 { impl_copy_vec(h, 2u32, mut dst) }

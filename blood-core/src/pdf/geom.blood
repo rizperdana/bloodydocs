@@ -1,5 +1,5 @@
 /// Page geometry helpers: boxes, rotation, number spans.
-namespace bloodydocs
+namespace bloodydocs_core.pdf
 
 @derive(Copy)
 pub struct Box {

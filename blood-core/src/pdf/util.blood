@@ -1,5 +1,5 @@
 /// Shared helpers: error type, JSON escaping, number formatting, byte buffers.
-namespace bloodydocs
+namespace bloodydocs_core.pdf
 
 pub enum Failure {
     Bad { msg: str },

@@ -1,6 +1,6 @@
 /// BloodyDocs PDF rebuild engine: copies objects from parsed `pkg/pdf` documents and
 /// images into a fresh PDF 1.7 with per-page geometry plans (crop, rotate, resize, blank, image).
-namespace bloodydocs
+namespace bloodydocs_core.pdf
 
 @derive(Copy)
 pub struct Plan {
@@ -76,6 +76,8 @@ pub struct Builder {
     next_id: u32,
     kids: Vec<u32>,
     compress: u32,
+    /// When true, emits no /Info dictionary (used by strip_metadata).
+    strip_info: bool,
 }
 
 pub fn Builder.new() -> Builder {
@@ -84,7 +86,7 @@ pub fn Builder.new() -> Builder {
     out.push_bytes([37, 226, 227, 207, 211, 10])
     let offsets: Vec<u64> = [0u64, 0u64, 0u64]
     let kids: Vec<u32> = []
-    let b = Builder { out, offsets, next_id: 3u32, kids, compress: 0u32 }
+    let b = Builder { out, offsets, next_id: 3u32, kids, compress: 0u32, strip_info: false }
     b.offsets[1] = b.out.len()
     b.out.push_str("1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n")
     b
@@ -1112,11 +1114,14 @@ pub fn finish(mut b: Builder) -> Vec<u8> {
         b.out.push_str(" 0 R ")
     }
     b.out.push_str("] >>\nendobj\n")
-    let info_id = b.next_id
-    b.next_id += 1u32
-    b.offsets.push(b.out.len())
-    b.out.push_u64(info_id.to_u64())
-    b.out.push_str(" 0 obj\n<< /Producer (BloodyDocs, Blood language) /Creator (BloodyDocs) >>\nendobj\n")
+    let info_id = 0u32
+    if !b.strip_info {
+        info_id = b.next_id
+        b.next_id += 1u32
+        b.offsets.push(b.out.len())
+        b.out.push_u64(info_id.to_u64())
+        b.out.push_str(" 0 obj\n<< /Producer (BloodyDocs, Blood language) /Creator (BloodyDocs) >>\nendobj\n")
+    }
     let xref_off = b.out.len()
     let total = b.next_id.to_u64()
     b.out.push_str("xref\n0 ")
@@ -1152,9 +1157,13 @@ pub fn finish(mut b: Builder) -> Vec<u8> {
     }
     b.out.push_str("trailer\n<< /Size ")
     b.out.push_u64(total)
-    b.out.push_str(" /Root 1 0 R /Info ")
-    b.out.push_u64(info_id.to_u64())
-    b.out.push_str(" 0 R >>\nstartxref\n")
+    b.out.push_str(" /Root 1 0 R")
+    if info_id != 0u32 {
+        b.out.push_str(" /Info ")
+        b.out.push_u64(info_id.to_u64())
+        b.out.push_str(" 0 R")
+    }
+    b.out.push_str(" >>\nstartxref\n")
     b.out.push_u64(xref_off)
     b.out.push_str("\n%%EOF\n")
     let fin = std.mem.replace(mut b.out, std.bytes.Bytes.new())
@@ -1175,6 +1184,7 @@ pub fn rebuild_multi(
     plans: [Plan],
     compress: u32,
     stamp: StampSpec,
+    strip_info: bool,
 ) -> Vec<u8> fails { Failure } {
     let pdocs: Vec<PDoc> = []
     for pi in 0..plans.len() {
@@ -1193,6 +1203,7 @@ pub fn rebuild_multi(
     let queue: Vec<Work> = Vec.with_capacity<Work>(64u64)
     let b = Builder.new()
     b.compress = compress
+    b.strip_info = strip_info
     for si in 0..pdocs.len() {
         let pages = pdocs[si].pages
         for j in 0..pages.len() {
