@@ -3,9 +3,9 @@ import { buildZipBytes, dataUrlToUint8Array } from './zip-writer.js';
 let pdfLibPromise = null;
 let pdfJsPromise = null;
 
-async function getPdfLib() {
+export async function getPdfLib() {
   if (!pdfLibPromise) {
-    pdfLibPromise = import('https://cdn.jsdelivr.net/npm/pdf-lib@1.17.1/+esm').catch(() => {
+    pdfLibPromise = import('https://cdn.jsdelivr.net/npm/@cantoo/pdf-lib/+esm').catch(() => {
       pdfLibPromise = null;
       throw new Error('Could not load pdf-lib from CDN (offline). Compile bloodydocs.wasm for full offline support.');
     });
@@ -976,6 +976,24 @@ export async function execute(op, { files = [], options = {} }) {
     doc.setProducer('BloodyDocs v2 Studio');
     const bytes = await doc.save({ useObjectStreams: true });
     return { kind: 'pdf', bytes, filename: `${stripExt(files[0].name)}-metadata.pdf` };
+  }
+
+  if (op === 'protect' || op === 'unlock' || op === 'remove-pages' || op === 'extract-pages' || op === 'pdf-to-word' || op === 'pdf-to-powerpoint' || op === 'pdf-to-excel' || op === 'pdfa' || op === 'flatten' || op === 'grayscale' || op === 'word-to-pdf' || op === 'powerpoint-to-pdf' || op === 'excel-to-pdf') {
+    const tools = await import('./new-tools.js');
+    const name = files[0]?.name || 'document.pdf';
+    if (op === 'protect') return { kind: 'pdf', ...(await tools.protectPdf(files[0].bytes, options)), filename: `${stripExt(name)}-protected.pdf` };
+    if (op === 'unlock') return { kind: 'pdf', ...(await tools.unlockPdf(files[0].bytes, options)), filename: `${stripExt(name)}-unlocked.pdf` };
+    if (op === 'remove-pages') return { kind: 'pdf', ...(await tools.removePages(files[0].bytes, options)), filename: `${stripExt(name)}-removed.pdf` };
+    if (op === 'extract-pages') return { kind: 'pdf', ...(await tools.extractPages(files[0].bytes, options)), filename: `${stripExt(name)}-extracted.pdf` };
+    if (op === 'pdf-to-word') return { ...(await tools.pdfToDocx(files[0].bytes)), filename: `${stripExt(name)}.docx` };
+    if (op === 'pdf-to-powerpoint') return { ...(await tools.pdfToPptx(files[0].bytes)), filename: `${stripExt(name)}.pptx` };
+    if (op === 'pdf-to-excel') return { ...(await tools.pdfToXlsx(files[0].bytes)), filename: `${stripExt(name)}.xlsx` };
+    if (op === 'pdfa') return { kind: 'pdf', ...(await tools.pdfToPdfa(files[0].bytes)), filename: `${stripExt(name)}-pdfa.pdf` };
+    if (op === 'flatten') return { kind: 'pdf', ...(await tools.flattenPdf(files[0].bytes)), filename: `${stripExt(name)}-flattened.pdf` };
+    if (op === 'grayscale') return { kind: 'pdf', ...(await tools.grayscalePdf(files[0].bytes)), filename: `${stripExt(name)}-grayscale.pdf` };
+    if (op === 'word-to-pdf' || op === 'powerpoint-to-pdf' || op === 'excel-to-pdf') {
+      return { kind: 'pdf', ...(await tools.officeToPdf(files[0].bytes, name)), filename: `${stripExt(name)}.pdf` };
+    }
   }
 
   throw new Error(`Unsupported operation: ${op}`);

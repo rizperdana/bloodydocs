@@ -32,7 +32,7 @@ await sleep(500);
 // Engine pill
 const pill = await page.$eval('#engine-status-text', (e) => e.textContent);
 check(/Blood WASM/.test(pill), 'engine pill shows Blood WASM', pill);
-check((await page.$$('#tools-grid .tool-card')).length === 22, '22 tools rendered');
+check((await page.$$('#tools-grid .tool-card')).length === 35, '35 tools rendered');
 
 async function openTool(id) {
   await page.evaluate((tid) => { window.location.hash = `#/tool/${tid}`; }, id);
@@ -316,7 +316,7 @@ check(saved, 'custom workflow saved to localStorage');
 
 // Pinned favorites
 await page.evaluate(() => { window.location.hash = '#/'; });
-await page.waitForFunction(() => document.querySelectorAll('#tools-grid .tool-card').length === 22, { timeout: 20000 });
+await page.waitForFunction(() => document.querySelectorAll('#tools-grid .tool-card').length === 35, { timeout: 20000 });
 await sleep(300);
 await page.click('[data-pin-id="nup"]');
 await sleep(300);

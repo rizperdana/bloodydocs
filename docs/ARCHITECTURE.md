@@ -5,7 +5,7 @@
 ```text
 ┌────────────────────────────────────────────────────────────────────────────┐
 │ Main Thread SPA (web/js/app.js + canvas-stage.js + workflows.js)           │
-│ • 22-Tool Bento + Pinning + ⌘K Command Palette + Custom Workflow Runner    │
+│ • Tool Bento + Pinning + ⌘K Command Palette + Custom Workflow Runner       │
 │ • Interactive Live Page Canvas (Sign, Crop, Annotate, Redact, Compare)     │
 │ • Pure-JS ZIP Writer (zip-writer.js) for Burst Split & Batch Image Export  │
 └────────────────────────────────────┬───────────────────────────────────────┘

@@ -162,7 +162,7 @@ function openDiagnosticsModal() {
         </div>`
         )
         .join('')
-    : `<div style="font-size:12.5px;color:var(--text-muted)">Run any of the 22 tools or a Workflow to log local millisecond benchmarks.</div>`;
+    : `<div style="font-size:12.5px;color:var(--text-muted)">Run any of the ${TOOLS.length} tools or a Workflow to log local millisecond benchmarks.</div>`;
 
   body.innerHTML = `
     <div class="diag-grid">
@@ -296,7 +296,7 @@ function openWorkflowsView(initialFiles = null) {
 }
 
 // ---------------------------------------------------------
-// Home View: Smart Dropzone, Pinned Strip & 22-Tool Bento
+// Home View: Smart Dropzone, Pinned Strip & Tool Bento
 // ---------------------------------------------------------
 function renderSmartSuggestions() {
   const box = $('#smart-suggestions');
@@ -446,7 +446,7 @@ function renderToolsGrid() {
 }
 
 // ---------------------------------------------------------
-// Studio Workspace: All 22 Tools
+// Studio Workspace: All Tools
 // ---------------------------------------------------------
 function initToolDefaults(toolId) {
   state.lastResult = null;
@@ -491,7 +491,7 @@ Every PDF operation runs strictly inside your browser tab.
 
 - Zero uploads and zero cloud queues
 - Powered by Blood compiled to freestanding WebAssembly
-- Supports 22 tools + Custom Reusable Workflows
+- Supports every registered tool + Custom Reusable Workflows
 
 ## Next Steps
 Edit this Markdown or paste HTML on the left and click **Generate PDF**.`,
@@ -1274,6 +1274,45 @@ function renderInspectorFields(tool) {
 
     case 'sanitize':
       return `<div style="font-size:13px;color:var(--text-secondary);line-height:1.6;">Strips <code>/Info</code>, XMP metadata, producer strings, and flattens AcroForm interactivity into a fresh PDF 1.7 structure.</div>`;
+
+    case 'protect':
+      return `
+        <div class="field"><label>User Password (to open)</label><input class="input" data-opt="userPassword" placeholder="Required to open" /></div>
+        <div class="field"><label>Owner Password (permissions)</label><input class="input" data-opt="ownerPassword" placeholder="Optional" /></div>
+        <div style="font-size:12.5px;color:var(--text-muted);">Encrypts with AES-256. Leave user password blank for a restricted-but-open file.</div>`;
+
+    case 'unlock':
+      return `<div class="field"><label>Permission Password</label><input class="input" data-opt="password" placeholder="Leave blank if file opens freely" /></div>`;
+
+    case 'remove-pages':
+      return `<div class="field"><label>Pages to Remove</label><input class="input mono" data-opt="pages" placeholder="e.g. 1, 3-5" /></div>`;
+
+    case 'extract-pages':
+      return `<div class="field"><label>Pages to Extract</label><input class="input mono" data-opt="range" placeholder="e.g. 1-3, 5" /></div>`;
+
+    case 'pdf-to-word':
+      return `<div style="font-size:13px;color:var(--text-secondary);line-height:1.6;">Extracts page text into a real <code>.docx</code> with paragraphs and page breaks.</div>`;
+
+    case 'pdf-to-powerpoint':
+      return `<div style="font-size:13px;color:var(--text-secondary);line-height:1.6;">Renders each page to an image and builds one slide per page in a real <code>.pptx</code>.</div>`;
+
+    case 'pdf-to-excel':
+      return `<div style="font-size:13px;color:var(--text-secondary);line-height:1.6;">Pulls text lines into rows and columns of an <code>.xlsx</code> workbook.</div>`;
+
+    case 'word-to-pdf':
+    case 'powerpoint-to-pdf':
+    case 'excel-to-pdf':
+      return `<div style="font-size:13px;color:var(--text-secondary);line-height:1.6;">Converts Office files to PDF in-browser. <strong>.docx / .pptx / .xlsx</strong> supported.</div>`;
+
+    case 'pdfa':
+      return `<div style="font-size:13px;color:var(--text-secondary);line-height:1.6;">Stamps metadata and writes a PDF/A-oriented output for archival workflows.</div>`;
+
+    case 'flatten':
+      return `<div style="font-size:13px;color:var(--text-secondary);line-height:1.6;">Bakes form fields and annotations into static page content.</div>`;
+
+    case 'grayscale':
+      return `<div style="font-size:13px;color:var(--text-secondary);line-height:1.6;">Renders pages and converts every pixel to grayscale.</div>`;
+
 
     default:
       return '';
@@ -2244,8 +2283,26 @@ function closeModals() {
 // ---------------------------------------------------------
 // Bootstrap
 // ---------------------------------------------------------
+function syncToolCounts() {
+  // Keep every visible "N tools" counter in sync with the registry so adding
+  // tools never leaves stale copy behind.
+  const n = TOOLS.length;
+  const navCount = $('#nav-tools .kbd');
+  if (navCount) navCount.textContent = String(n);
+  const allPill = $('#category-filters [data-cat="all"]');
+  if (allPill) allPill.textContent = `All (${n})`;
+  const eyebrow = $('.hero-eyebrow span');
+  if (eyebrow) eyebrow.textContent = `${n} Local PDF Tools`;
+  const search = $('#grid-search-input');
+  if (search) search.placeholder = `Filter ${n} tools...`;
+  const cmd = $('#cmd-search');
+  if (cmd) cmd.placeholder = `Jump to any of ${n} tools, Workflows, or actions...`;
+  document.title = `BloodyDocs v2 — ${n}-Tool Local PDF Studio Powered by Blood & WebAssembly`;
+}
+
 async function boot() {
   applyTheme(localStorage.getItem('bloodydocs-theme') || 'dark');
+  syncToolCounts();
   renderPinnedStrip();
   renderToolsGrid();
 

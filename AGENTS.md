@@ -29,7 +29,7 @@ Welcome, coding agent. Your mission is to upgrade the existing `rizperdana/blood
 - **Blood WASM First, Full JS Fallback Always**:
   - `blood-core/src/lib.blood` exports a flat freestanding C-ABI (`wasm32-unknown-unknown`, zero host imports).
   - `web/js/blood-bridge.js` loads `web/wasm/bloodydocs.wasm`, dispatches ported ops to Blood WASM, and transparently falls back to `web/js/pdf-fallback-engine.js` for any op not yet exported.
-  - Every single one of the **22 tools + Custom Workflows** already works end-to-end via the local fallback engine on day 1.
+  - Every single one of the **35 tools + Custom Workflows** already works end-to-end via the local fallback engine on day 1.
 - **Honest Cryptography Boundary**:
   - Blood's pre-alpha `std.crypto` is unaudited. Never claim audited PDF encryption from Blood stdlib; keep security tooling focused on **Redact PDF (rasterized burn-in)**, **Sanitize & Flatten**, and **Repair PDF**.
 - **True Destructive Redaction**:
@@ -75,7 +75,7 @@ Welcome, coding agent. Your mission is to upgrade the existing `rizperdana/blood
 ### Phase 1 — Integrate v2 Files & Preserve Existing Work
 1. Diff existing `rizperdana/bloodydocs` against `bloodydocs-v2/`.
 2. Merge `web/`, `blood-core/`, `scripts/`, `docs/`, and `.github/workflows/deploy-pages.yml` into the repo root without losing any existing user Blood code.
-3. Verify `./scripts/dev.sh` serves `web/` cleanly and all 22 tools + Workflows load with zero console errors.
+3. Verify `./scripts/dev.sh` serves `web/` cleanly and all 35 tools + Workflows load with zero console errors.
 
 ### Phase 2 — Align Blood Core & Build `bloodydocs.wasm`
 1. Update `workspace.blood`, `blood-core/package.blood`, and `@export` attributes to match your installed `blood --version`.
