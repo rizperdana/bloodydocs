@@ -2389,6 +2389,59 @@ async function boot() {
 
   await initEngine();
   updateEnginePill();
+  initPWA();
+}
+
+// ---------------------------------------------------------
+// PWA: service worker (offline) + Install App prompt
+// ---------------------------------------------------------
+function initPWA() {
+  if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1')) {
+    navigator.serviceWorker.register('./sw.js').then((reg) => {
+        reg.addEventListener('updatefound', () => {
+          const nw = reg.installing;
+          if (!nw) return;
+          nw.addEventListener('statechange', () => {
+            if (nw.state === 'installed' && navigator.serviceWorker.controller) {
+              toast('A new version is ready — reload to update.', 'info');
+            }
+          });
+        });
+      }).catch(() => {});
+  }
+
+  const installBtn = $('#pwa-install-btn');
+  let deferredPrompt = null;
+
+  window.addEventListener('beforeinstallprompt', (e) => {
+    e.preventDefault();
+    deferredPrompt = e;
+    if (installBtn) installBtn.hidden = false;
+  });
+
+  installBtn?.addEventListener('click', async () => {
+    if (!deferredPrompt) {
+      toast('Install from your browser menu → "Install app" / "Add to Home Screen".', 'info');
+      return;
+    }
+    deferredPrompt.prompt();
+    const { outcome } = await deferredPrompt.userChoice.catch(() => ({ outcome: 'dismissed' }));
+    deferredPrompt = null;
+    installBtn.hidden = true;
+    if (outcome === 'accepted') toast('BloodyDocs installed — it works offline too.', 'success');
+  });
+
+  window.addEventListener('appinstalled', () => {
+    if (installBtn) installBtn.hidden = true;
+    toast('BloodyDocs installed — it works offline too.', 'success');
+  });
+
+  // Standalone launch already installed: hide the button.
+  if (window.matchMedia('(display-mode: standalone)').matches && installBtn) installBtn.hidden = true;
+
+  // Offline/online status feedback.
+  window.addEventListener('offline', () => toast('Offline — BloodyDocs keeps working locally.', 'info'));
+  window.addEventListener('online', () => toast('Back online.', 'success'));
 }
 
 boot();
